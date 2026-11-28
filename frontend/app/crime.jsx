@@ -10,7 +10,7 @@ import {
     Link2, UserPlus, LogOut, Lock, User as UserIcon, Upload, FileSpreadsheet,
     ShieldCheck, UserCog, Ban, ListChecks, Map as MapIconLucide,
     Calendar, Clock, ZoomIn, ZoomOut, RotateCcw, Layers, Eye, EyeOff, KeyRound, Mail, Share2,
-    ExternalLink, Check, Info, SlidersHorizontal
+    ExternalLink, Check, Info, SlidersHorizontal, LogIn, Landmark
 } from "lucide-react";
 import * as XLSX from "xlsx";
 import axios from "axios";
@@ -306,22 +306,40 @@ function PersonPicker({ persons, value, onChange, roleHint, placeholder = "Searc
 // ---------------------------------------------------------------------------
 // REGION PICKER — free-text, pan-India, dedup against the shared region list
 // ---------------------------------------------------------------------------
-function RegionPicker({ regions, value, onChange, placeholder = "Type any locality, city, district or state…" }) {
+function RegionPicker({ regions, value, onChange, placeholder = "Type any locality, city, district or state…", inputClassName }) {
     const [open, setOpen] = useState(false);
     const matches = (value && value.length > 0
         ? regions.filter(r => r.toLowerCase().includes(value.toLowerCase()) && r.toLowerCase() !== value.toLowerCase())
         : regions
     ).slice(0, 8);
     return (
-        <div className="relative">
-            <input value={value} onChange={(e) => { onChange(e.target.value); setOpen(true); }} onFocus={() => setOpen(true)} onBlur={() => setTimeout(() => setOpen(false), 150)} placeholder={placeholder} style={{ ...inputStyle, width: "100%" }} />
+        <div className="relative w-full">
+            <input
+                value={value}
+                onChange={(e) => { onChange(e.target.value); setOpen(true); }}
+                onFocus={() => setOpen(true)}
+                onBlur={() => setTimeout(() => setOpen(false), 150)}
+                placeholder={placeholder}
+                className={inputClassName || "w-full text-xs rounded-lg border border-slate-200 py-2 px-3 outline-none"}
+                style={!inputClassName ? { ...inputStyle, width: "100%" } : undefined}
+            />
             {open && matches.length > 0 && (
-                <div className="absolute z-20 mt-1 w-full rounded-lg shadow-lg overflow-hidden max-h-52 overflow-y-auto" style={{ background: T.bg, border: `1px solid ${T.border}` }}>
-                    {matches.map(r => <button key={r} onMouseDown={() => { onChange(r); setOpen(false); }} className="w-full text-left px-3 py-2 text-[12px] flex items-center gap-2" style={{ borderBottom: `1px solid ${T.border}`, color: T.ink }}><MapPin size={12} style={{ color: T.accent }} /> {r}</button>)}
+                <div className="absolute z-30 mt-1 w-full rounded-xl shadow-xl overflow-hidden max-h-52 overflow-y-auto bg-white border border-slate-200">
+                    {matches.map(r => (
+                        <button
+                            type="button"
+                            key={r}
+                            onMouseDown={() => { onChange(r); setOpen(false); }}
+                            className="w-full text-left px-3.5 py-2 text-xs flex items-center gap-2 hover:bg-slate-50 transition-colors border-b border-slate-100 text-slate-700"
+                        >
+                            <MapPin size={12} className="text-blue-500 shrink-0" />
+                            <span>{r}</span>
+                        </button>
+                    ))}
                 </div>
             )}
             {value && !regions.some(r => r.toLowerCase() === value.toLowerCase()) && (
-                <div className="text-[10.5px] mt-1" style={{ color: T.accent }}>New region — will be added to the shared region list on save.</div>
+                <div className="text-[10px] mt-0.5 text-blue-500 font-medium">New jurisdiction — will be mapped to platform registry.</div>
             )}
         </div>
     );
@@ -1060,424 +1078,666 @@ function AuthScreen({ app, onLogin, toast, existingSession, onContinueToDashboar
     };
 
     return (
-        <div className="w-full min-h-screen flex items-center justify-center py-10 px-4" style={{ fontFamily: "'Inter', system-ui, sans-serif", background: T.bg2 }}>
-            <Card className="p-8 shadow-xl" style={{ width: mode === "login" ? 440 : 490, maxWidth: "100%", background: T.bg }}>
-                {/* Platform Header Branding */}
-                <div className="flex items-center gap-3 mb-6 justify-center">
-                    <div className="w-10 h-10 rounded-xl flex items-center justify-center shadow-md" style={{ background: `linear-gradient(135deg, ${T.primary}, ${T.accent})` }}>
-                        <Shield size={22} color="#fff" />
+        <div className="w-full min-h-screen bg-[#071329] text-slate-100 flex items-center justify-center py-6 px-3 sm:px-6 lg:px-8 relative overflow-x-hidden font-sans" style={{ fontFamily: "'Inter', system-ui, sans-serif" }}>
+            {/* Ambient Background Effects */}
+            <div className="absolute inset-0 pointer-events-none overflow-hidden">
+                <div className="absolute -top-32 -left-32 w-96 h-96 rounded-full bg-sky-500/15 blur-[120px]" />
+                <div className="absolute -bottom-32 -right-32 w-96 h-96 rounded-full bg-blue-600/15 blur-[120px]" />
+                <div className="absolute inset-0 opacity-[0.03]" style={{ backgroundImage: "radial-gradient(#38bdf8 1px, transparent 1px)", backgroundSize: "32px 32px" }} />
+            </div>
+
+            <div className="w-full max-w-[1380px] flex flex-col lg:flex-row items-stretch justify-between gap-6 lg:gap-8 z-10 my-auto">
+                
+                {/* ========================================================================= */}
+                {/* LEFT BRANDING PANEL (~35% width)                                          */}
+                {/* ========================================================================= */}
+                <div className="w-full lg:w-[35%] xl:w-[36%] flex flex-col justify-between py-2 sm:py-4 px-2 sm:px-3">
+                    <div>
+                        {/* Police Shield Crest & Platform Header */}
+                        <div className="flex items-center gap-3.5 mb-8">
+                            <div className="w-13 h-13 rounded-2xl flex items-center justify-center p-0.5 shadow-[0_0_20px_rgba(14,165,233,0.35)] shrink-0">
+                                <svg className="w-12 h-12" viewBox="0 0 100 115" fill="none">
+                                    <defs>
+                                        <linearGradient id="shieldGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+                                            <stop offset="0%" stopColor="#1e3a8a" />
+                                            <stop offset="50%" stopColor="#0f172a" />
+                                            <stop offset="100%" stopColor="#1e40af" />
+                                        </linearGradient>
+                                        <linearGradient id="borderGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+                                            <stop offset="0%" stopColor="#60a5fa" />
+                                            <stop offset="50%" stopColor="#38bdf8" />
+                                            <stop offset="100%" stopColor="#93c5fd" />
+                                        </linearGradient>
+                                    </defs>
+                                    <path d="M50 5 L88 22 C88 65 72 98 50 110 C28 98 12 65 12 22 Z" fill="url(#shieldGrad)" stroke="url(#borderGrad)" strokeWidth="3" />
+                                    <path d="M50 12 L82 26 C82 62 68 91 50 102 C32 91 18 62 18 26 Z" fill="none" stroke="#38bdf8" strokeWidth="1" strokeDasharray="3 2" opacity="0.6" />
+                                    <circle cx="50" cy="50" r="18" fill="#1e3a8a" stroke="#60a5fa" strokeWidth="1.5" />
+                                    <polygon points="50,37 54,46 64,46 56,52 59,62 50,56 41,62 44,52 36,46 46,46" fill="#f8fafc" />
+                                    <path d="M30 68 C35 78 65 78 70 68" stroke="#38bdf8" strokeWidth="2" strokeLinecap="round" fill="none" />
+                                    <path d="M26 50 C26 70 38 85 50 90 C62 85 74 70 74 50" stroke="#60a5fa" strokeWidth="1.5" strokeLinecap="round" fill="none" opacity="0.8" />
+                                </svg>
+                            </div>
+                            <div>
+                                <div className="text-2xl font-black tracking-tight flex items-center gap-1.5 text-white">
+                                    <span>CrimeVerse</span>
+                                    <span className="text-sky-400 font-extrabold">AI</span>
+                                </div>
+                                <div className="text-[12px] font-medium tracking-wide text-slate-300">
+                                    State Police Intelligence Platform
+                                </div>
+                            </div>
+                        </div>
+
+                        {/* Main Headline */}
+                        <div className="mb-4">
+                            <h1 className="text-3xl sm:text-4xl font-extrabold tracking-tight text-white leading-tight">
+                                Smarter Investigation.
+                            </h1>
+                            <h2 className="text-3xl sm:text-4xl font-extrabold tracking-tight text-[#00D2FF] leading-tight">
+                                Safer Society.
+                            </h2>
+                        </div>
+
+                        {/* Supporting Text */}
+                        <p className="text-[13px] text-slate-300/90 leading-relaxed max-w-sm mb-7">
+                            AI-powered intelligence, real-time analytics and connected insights for a safer tomorrow.
+                        </p>
+
+                        {/* 4 Feature Highlights */}
+                        <div className="flex flex-col gap-3.5 mb-6">
+                            <div className="flex items-center gap-3">
+                                <div className="w-8 h-8 rounded-lg bg-blue-900/60 border border-sky-400/40 flex items-center justify-center text-sky-400 shadow-[0_0_12px_rgba(56,189,248,0.25)] shrink-0">
+                                    <Mail size={16} />
+                                </div>
+                                <span className="text-[13px] font-medium text-slate-200">Advanced Crime Analytics</span>
+                            </div>
+                            <div className="flex items-center gap-3">
+                                <div className="w-8 h-8 rounded-lg bg-blue-900/60 border border-sky-400/40 flex items-center justify-center text-sky-400 shadow-[0_0_12px_rgba(56,189,248,0.25)] shrink-0">
+                                    <Lock size={16} />
+                                </div>
+                                <span className="text-[13px] font-medium text-slate-200">Intelligent Relationship Mapping</span>
+                            </div>
+                            <div className="flex items-center gap-3">
+                                <div className="w-8 h-8 rounded-lg bg-blue-900/60 border border-sky-400/40 flex items-center justify-center text-sky-400 shadow-[0_0_12px_rgba(56,189,248,0.25)] shrink-0">
+                                    <Shield size={16} />
+                                </div>
+                                <span className="text-[13px] font-medium text-slate-200">Real-time Fraud Detection</span>
+                            </div>
+                            <div className="flex items-center gap-3">
+                                <div className="w-8 h-8 rounded-lg bg-blue-900/60 border border-sky-400/40 flex items-center justify-center text-sky-400 shadow-[0_0_12px_rgba(56,189,248,0.25)] shrink-0">
+                                    <Database size={16} />
+                                </div>
+                                <span className="text-[13px] font-medium text-slate-200">Secure Evidence Management</span>
+                            </div>
+                        </div>
                     </div>
-                    <div className="leading-tight">
-                        <div className="text-[16px] font-bold tracking-tight" style={{ color: T.ink }}>CrimeVerse AI</div>
-                        <div className="text-[11px] font-medium" style={{ color: T.inkSoft }}>State Police Intelligence Platform</div>
+
+                    {/* Bottom Left Artwork: Digital India Map + Night City Skyline + Police Officer Silhouette */}
+                    <div className="relative mt-auto pt-4 min-h-[200px] overflow-hidden rounded-2xl flex items-end">
+                        <svg className="w-full h-48 select-none" viewBox="0 0 440 220" fill="none">
+                            <defs>
+                                <radialGradient id="mapGlow" cx="65%" cy="50%" r="50%">
+                                    <stop offset="0%" stopColor="#00D2FF" stopOpacity="0.25" />
+                                    <stop offset="100%" stopColor="#00D2FF" stopOpacity="0" />
+                                </radialGradient>
+                                <linearGradient id="cityGrad" x1="0%" y1="0%" x2="0%" y2="100%">
+                                    <stop offset="0%" stopColor="#0f294d" />
+                                    <stop offset="100%" stopColor="#051021" />
+                                </linearGradient>
+                                <linearGradient id="copGrad" x1="0%" y1="0%" x2="0%" y2="100%">
+                                    <stop offset="0%" stopColor="#1e3a5f" />
+                                    <stop offset="50%" stopColor="#152844" />
+                                    <stop offset="100%" stopColor="#0d1b30" />
+                                </linearGradient>
+                            </defs>
+
+                            {/* City Skyline Silhouettes */}
+                            <g opacity="0.65">
+                                <rect x="20" y="90" width="22" height="130" fill="url(#cityGrad)" />
+                                <rect x="46" y="70" width="28" height="150" fill="url(#cityGrad)" />
+                                <rect x="78" y="100" width="24" height="120" fill="url(#cityGrad)" />
+                                <rect x="106" y="55" width="34" height="165" fill="url(#cityGrad)" />
+                                <polygon points="123,38 120,55 126,55" fill="#38bdf8" opacity="0.8" />
+                                <rect x="144" y="85" width="30" height="135" fill="url(#cityGrad)" />
+                                <rect x="178" y="65" width="36" height="155" fill="url(#cityGrad)" />
+                                <rect x="218" y="110" width="26" height="110" fill="url(#cityGrad)" />
+                                <rect x="248" y="75" width="32" height="145" fill="url(#cityGrad)" />
+                                <rect x="284" y="95" width="28" height="125" fill="url(#cityGrad)" />
+                                <rect x="316" y="60" width="36" height="160" fill="url(#cityGrad)" />
+                                <polygon points="334,42 331,60 337,60" fill="#38bdf8" opacity="0.8" />
+                                <rect x="356" y="80" width="30" height="140" fill="url(#cityGrad)" />
+                                <rect x="390" y="105" width="38" height="115" fill="url(#cityGrad)" />
+
+                                {/* Window Lights in Buildings */}
+                                <g fill="#38bdf8" opacity="0.6">
+                                    <rect x="52" y="80" width="3" height="3" />
+                                    <rect x="60" y="80" width="3" height="3" fill="#fff" />
+                                    <rect x="52" y="92" width="3" height="3" />
+                                    <rect x="112" y="70" width="3" height="3" fill="#fff" />
+                                    <rect x="120" y="70" width="3" height="3" />
+                                    <rect x="128" y="70" width="3" height="3" fill="#fff" />
+                                    <rect x="112" y="85" width="3" height="3" />
+                                    <rect x="128" y="85" width="3" height="3" />
+                                    <rect x="184" y="78" width="4" height="4" fill="#fff" />
+                                    <rect x="194" y="78" width="4" height="4" />
+                                    <rect x="254" y="90" width="3" height="3" fill="#fff" />
+                                    <rect x="264" y="90" width="3" height="3" />
+                                    <rect x="322" y="75" width="3" height="3" fill="#fff" />
+                                    <rect x="330" y="75" width="3" height="3" />
+                                    <rect x="338" y="75" width="3" height="3" fill="#fff" />
+                                    <rect x="322" y="90" width="3" height="3" />
+                                    <rect x="338" y="90" width="3" height="3" />
+                                </g>
+                            </g>
+
+                            {/* Digital India Mesh Network Illustration */}
+                            <circle cx="310" cy="110" r="85" fill="url(#mapGlow)" />
+                            <g stroke="#00D2FF" strokeWidth="1.2" opacity="0.75" strokeLinecap="round">
+                                {/* Interconnected network mesh representing India */}
+                                <line x1="300" y1="25" x2="280" y2="60" />
+                                <line x1="300" y1="25" x2="320" y2="55" />
+                                <line x1="280" y1="60" x2="250" y2="85" />
+                                <line x1="280" y1="60" x2="305" y2="80" />
+                                <line x1="320" y1="55" x2="305" y2="80" />
+                                <line x1="320" y1="55" x2="350" y2="70" />
+                                <line x1="350" y1="70" x2="390" y2="75" />
+                                <line x1="350" y1="70" x2="340" y2="105" />
+                                <line x1="390" y1="75" x2="370" y2="100" />
+                                <line x1="250" y1="85" x2="240" y2="120" />
+                                <line x1="250" y1="85" x2="280" y2="115" />
+                                <line x1="240" y1="120" x2="265" y2="145" />
+                                <line x1="280" y1="115" x2="265" y2="145" />
+                                <line x1="280" y1="115" x2="315" y2="125" />
+                                <line x1="305" y1="80" x2="280" y2="115" />
+                                <line x1="305" y1="80" x2="340" y2="105" />
+                                <line x1="340" y1="105" x2="370" y2="100" />
+                                <line x1="340" y1="105" x2="330" y2="140" />
+                                <line x1="315" y1="125" x2="330" y2="140" />
+                                <line x1="265" y1="145" x2="285" y2="175" />
+                                <line x1="285" y1="175" x2="310" y2="170" />
+                                <line x1="315" y1="125" x2="310" y2="170" />
+                                <line x1="330" y1="140" x2="310" y2="170" />
+                                <line x1="285" y1="175" x2="295" y2="205" />
+                                <line x1="310" y1="170" x2="295" y2="205" />
+                            </g>
+
+                            {/* Glowing Network Nodes (Dots) */}
+                            <g fill="#00D2FF">
+                                <circle cx="300" cy="25" r="3" />
+                                <circle cx="280" cy="60" r="2.5" />
+                                <circle cx="320" cy="55" r="2.5" />
+                                <circle cx="250" cy="85" r="3" />
+                                <circle cx="305" cy="80" r="3.5" />
+                                <circle cx="350" cy="70" r="2.5" />
+                                <circle cx="390" cy="75" r="3" />
+                                <circle cx="240" cy="120" r="3.5" />
+                                <circle cx="280" cy="115" r="3" />
+                                <circle cx="340" cy="105" r="3" />
+                                <circle cx="370" cy="100" r="2.5" />
+                                <circle cx="265" cy="145" r="3" />
+                                <circle cx="315" cy="125" r="3.5" />
+                                <circle cx="330" cy="140" r="3" />
+                                <circle cx="285" cy="175" r="3" />
+                                <circle cx="310" cy="170" r="3.5" />
+                                <circle cx="295" cy="205" r="3" />
+                            </g>
+
+                            {/* Police Officer Silhouette (Viewed from Behind) */}
+                            <g>
+                                {/* Uniform Body */}
+                                <path d="M10 220 C10 180 30 155 58 148 C68 146 84 146 94 148 C122 155 142 180 142 220 Z" fill="url(#copGrad)" stroke="#2563eb" strokeWidth="1" />
+                                {/* Collar & Shoulders */}
+                                <path d="M56 150 C65 144 87 144 96 150 C96 156 56 156 56 150 Z" fill="#1e293b" />
+                                <path d="M40 162 L52 153" stroke="#60a5fa" strokeWidth="1.5" />
+                                <path d="M112 162 L100 153" stroke="#60a5fa" strokeWidth="1.5" />
+                                {/* Bold White "POLICE" Across Back */}
+                                <text x="76" y="186" fill="#ffffff" fontSize="13" fontWeight="900" letterSpacing="3.5" textAnchor="middle" opacity="0.95">POLICE</text>
+                                {/* Neck */}
+                                <rect x="68" y="132" width="16" height="16" rx="3" fill="#1e293b" />
+                                {/* Peaked Police Service Cap */}
+                                <ellipse cx="76" cy="130" rx="19" ry="8" fill="#0f172a" stroke="#334155" strokeWidth="0.8" />
+                                <path d="M57 127 C57 114 62 106 76 106 C90 106 95 114 95 127 Z" fill="#1e293b" stroke="#3b82f6" strokeWidth="1" />
+                                <rect x="60" y="125" width="32" height="4" fill="#000000" />
+                                <path d="M54 128 C64 135 88 135 98 128 C92 138 60 138 54 128 Z" fill="#090d16" />
+                            </g>
+                        </svg>
                     </div>
                 </div>
 
-                {/* Active Session Notice (when directly accessing /login or /signup while logged in) */}
-                {existingSession && (
-                    <div className="mb-5 p-3 rounded-lg border flex flex-col gap-2.5" style={{ background: T.bg2, borderColor: T.border }}>
-                        <div className="text-[12px] flex items-center justify-between">
-                            <span style={{ color: T.ink }}>
-                                Logged in as: <strong>{existingSession.full_name}</strong>
-                            </span>
-                            <span className="text-[10px] uppercase font-bold px-1.5 py-0.5 rounded tracking-wide text-white" style={{ background: T.primary }}>
-                                {existingSession.role}
-                            </span>
-                        </div>
-                        <div className="flex items-center gap-2">
-                            <button
-                                type="button"
-                                onClick={onContinueToDashboard}
-                                className="flex-1 py-1.5 px-3 rounded text-[11.5px] font-semibold text-white transition-all shadow-sm flex items-center justify-center gap-1.5"
-                                style={{ background: T.primary }}
-                            >
-                                Continue to Dashboard
-                            </button>
-                            <button
-                                type="button"
-                                onClick={onLogout}
-                                className="py-1.5 px-3 rounded text-[11.5px] font-medium border transition-all hover:bg-slate-100"
-                                style={{ borderColor: T.border, color: T.inkSoft, background: T.bg }}
-                            >
-                                Log Out / Switch
-                            </button>
-                        </div>
-                    </div>
-                )}
-
-                {/* Mode Switcher Tabs */}
-                <div className="flex rounded-lg overflow-hidden mb-5 p-1" style={{ background: T.bg2, border: `1px solid ${T.border}` }}>
-                    <button
-                        type="button"
-                        onClick={() => switchMode("login")}
-                        className="flex-1 py-2 text-[12px] font-semibold rounded-md transition-all"
-                        style={{
-                            background: mode === "login" ? T.primary : "transparent",
-                            color: mode === "login" ? "#fff" : T.inkSoft,
-                            boxShadow: mode === "login" ? "0 2px 4px rgba(0,0,0,0.1)" : "none"
-                        }}
-                    >
-                        Log In
-                    </button>
-                    <button
-                        type="button"
-                        onClick={() => switchMode("signup")}
-                        className="flex-1 py-2 text-[12px] font-semibold rounded-md transition-all"
-                        style={{
-                            background: mode === "signup" ? T.primary : "transparent",
-                            color: mode === "signup" ? "#fff" : T.inkSoft,
-                            boxShadow: mode === "signup" ? "0 2px 4px rgba(0,0,0,0.1)" : "none"
-                        }}
-                    >
-                        Sign Up
-                    </button>
-                </div>
-
-                {/* Error Banner */}
-                {error && (
-                    <div className="mb-4 px-3.5 py-2.5 rounded-lg text-[12px] flex items-center gap-2 border" style={{ background: "#FDECEC", borderColor: "#FEB2B2", color: T.danger }}>
-                        <AlertTriangle size={15} className="shrink-0" />
-                        <span>{error}</span>
-                    </div>
-                )}
-
-                {/* Success Banner */}
-                {successMsg && (
-                    <div className="mb-4 px-3.5 py-2.5 rounded-lg text-[12px] flex items-center gap-2 border" style={{ background: "#E6FFFA", borderColor: "#81E6D9", color: T.success }}>
-                        <CheckCircle2 size={15} className="shrink-0" />
-                        <span>{successMsg}</span>
-                    </div>
-                )}
-
-                {/* ---------------- LOGIN FORM ---------------- */}
-                {mode === "login" ? (
-                    <form onSubmit={handleLogin} className="flex flex-col gap-3.5">
-                        {/* Quick Demo Access Card */}
-                        <div className="p-3 rounded-lg border text-[11.5px]" style={{ background: T.bg2, borderColor: T.border }}>
-                            <div className="font-semibold mb-2 flex items-center justify-between" style={{ color: T.ink }}>
-                                <span>Quick Demo Credentials (Click to Auto-fill)</span>
-                                <span className="text-[10px] font-normal" style={{ color: T.inkSoft }}>Pre-configured</span>
+                {/* ========================================================================= */}
+                {/* RIGHT AUTHENTICATION CARD (~65% width)                                    */}
+                {/* ========================================================================= */}
+                <div className="w-full lg:w-[65%] xl:w-[64%] bg-white rounded-[32px] shadow-[0_25px_70px_rgba(0,0,0,0.45)] border border-slate-100 p-6 sm:p-7 xl:p-9 flex flex-col justify-between text-slate-900">
+                    
+                    {/* Active Session Notice Banner (if visiting while authenticated) */}
+                    {existingSession && (
+                        <div className="mb-4 p-3 rounded-xl border flex flex-col sm:flex-row items-center justify-between gap-2.5 bg-slate-50 border-slate-200">
+                            <div className="text-[12px] text-slate-800">
+                                Logged in as: <strong>{existingSession.full_name}</strong> ({existingSession.role})
                             </div>
-                            <div className="grid grid-cols-2 gap-2">
+                            <div className="flex items-center gap-2">
+                                <button type="button" onClick={onContinueToDashboard} className="py-1 px-3 rounded-lg text-[11px] font-semibold text-white bg-blue-600 hover:bg-blue-700 cursor-pointer">Continue to Dashboard</button>
+                                <button type="button" onClick={onLogout} className="py-1 px-3 rounded-lg text-[11px] font-medium border border-slate-200 text-slate-600 hover:bg-slate-100 cursor-pointer">Log Out</button>
+                            </div>
+                        </div>
+                    )}
+
+                    {/* Main Two-Column Layout Inside Card */}
+                    <div className="flex flex-col lg:flex-row items-start justify-between gap-6 xl:gap-8 flex-1">
+                        
+                        {/* ------------------------------------------------------------- */}
+                        {/* COLUMN 1: WELCOME BACK (LOGIN)                                 */}
+                        {/* ------------------------------------------------------------- */}
+                        <div className={`w-full lg:w-[48%] flex flex-col ${mode === "signup" ? "hidden lg:flex" : "flex"}`}>
+                            {/* Blue Shield Icon Badge */}
+                            <div className="w-13 h-13 rounded-2xl bg-blue-50 border border-blue-200/80 flex items-center justify-center text-blue-600 shadow-xs mx-auto mb-3.5">
+                                <Shield size={26} className="fill-blue-600 text-blue-600" />
+                            </div>
+                            <h2 className="text-2xl font-bold text-slate-900 text-center tracking-tight">Welcome Back</h2>
+                            <p className="text-[12px] text-slate-500 text-center mt-1 mb-4">Sign in to continue to CrimeVerse AI</p>
+
+                            {/* Mode Switcher Toggle Pill */}
+                            <div className="bg-slate-100/90 p-1 rounded-xl flex items-center max-w-[210px] mx-auto mb-4 border border-slate-200/60 w-full">
                                 <button
                                     type="button"
-                                    onClick={fillDemoAdmin}
-                                    className="p-2 rounded border text-left transition-all hover:border-blue-400 hover:shadow-xs cursor-pointer"
-                                    style={{ background: T.bg, borderColor: T.border }}
+                                    onClick={() => switchMode("login")}
+                                    className={`flex-1 py-1.5 text-[11.5px] font-bold rounded-lg transition-all cursor-pointer ${mode === "login" ? "bg-blue-600 text-white shadow-xs" : "text-slate-600 hover:text-slate-900"}`}
                                 >
-                                    <div className="font-bold flex items-center justify-between" style={{ color: T.primary }}>
-                                        <span>Administrator</span>
-                                        <span className="text-[9px] uppercase font-bold px-1 rounded bg-blue-100 text-blue-700">Admin</span>
-                                    </div>
-                                    <div className="text-[11px] truncate mt-0.5" style={{ color: T.ink }}>User: <strong>LINA</strong></div>
-                                    <div className="text-[10px]" style={{ color: T.inkSoft }}>Pass: Admin@12345678</div>
+                                    Login
                                 </button>
                                 <button
                                     type="button"
-                                    onClick={fillDemoOfficer}
-                                    className="p-2 rounded border text-left transition-all hover:border-emerald-400 hover:shadow-xs cursor-pointer"
-                                    style={{ background: T.bg, borderColor: T.border }}
+                                    onClick={() => switchMode("signup")}
+                                    className={`flex-1 py-1.5 text-[11.5px] font-bold rounded-lg transition-all cursor-pointer ${mode === "signup" ? "bg-blue-600 text-white shadow-xs" : "text-slate-600 hover:text-slate-900"}`}
                                 >
-                                    <div className="font-bold flex items-center justify-between" style={{ color: T.accent }}>
-                                        <span>Police Officer</span>
-                                        <span className="text-[9px] uppercase font-bold px-1 rounded bg-emerald-100 text-emerald-700">Officer</span>
-                                    </div>
-                                    <div className="text-[11px] truncate mt-0.5" style={{ color: T.ink }}>User: <strong>officer_sharma</strong></div>
-                                    <div className="text-[10px]" style={{ color: T.inkSoft }}>Pass: Officer@12345678</div>
+                                    Sign Up
                                 </button>
                             </div>
-                        </div>
 
-                        <Field label="Username or Official Email">
-                            <input
-                                style={inputStyle}
-                                placeholder="e.g. officer.sharma@police.gov.in"
-                                value={loginIdent}
-                                onChange={e => setLoginIdent(e.target.value)}
-                                disabled={loading}
-                                autoFocus
-                            />
-                        </Field>
+                            {/* Error / Success Banners */}
+                            {error && mode === "login" && (
+                                <div className="mb-3 px-3 py-2 rounded-xl text-[11.5px] flex items-center gap-2 border bg-red-50 border-red-200 text-red-700">
+                                    <AlertTriangle size={14} className="shrink-0" />
+                                    <span>{error}</span>
+                                </div>
+                            )}
+                            {successMsg && mode === "login" && (
+                                <div className="mb-3 px-3 py-2 rounded-xl text-[11.5px] flex items-center gap-2 border bg-emerald-50 border-emerald-200 text-emerald-700">
+                                    <CheckCircle2 size={14} className="shrink-0" />
+                                    <span>{successMsg}</span>
+                                </div>
+                            )}
 
-                        <Field label="Password">
-                            <div className="relative">
-                                <input
-                                    type={showLoginPass ? "text" : "password"}
-                                    style={{ ...inputStyle, paddingRight: 36 }}
-                                    placeholder="Enter your master password"
-                                    value={loginPass}
-                                    onChange={e => setLoginPass(e.target.value)}
-                                    disabled={loading}
-                                />
-                                <button
-                                    type="button"
-                                    onClick={() => setShowLoginPass(!showLoginPass)}
-                                    className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-600"
-                                >
-                                    {showLoginPass ? <EyeOff size={15} /> : <Eye size={15} />}
-                                </button>
-                            </div>
-                        </Field>
+                            {/* Login Form */}
+                            <form onSubmit={handleLogin} className="flex flex-col gap-3">
+                                {/* Input 1: Username / Email */}
+                                <div className="relative">
+                                    <Mail size={16} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
+                                    <input
+                                        type="text"
+                                        placeholder="Username or Email Address"
+                                        value={loginIdent}
+                                        onChange={e => setLoginIdent(e.target.value)}
+                                        disabled={loading}
+                                        className="w-full pl-10 pr-3.5 py-2.5 text-xs rounded-xl border border-slate-200 bg-slate-50/50 focus:bg-white focus:border-blue-500 focus:ring-2 focus:ring-blue-100 outline-none transition-all text-slate-800 placeholder-slate-400"
+                                        autoFocus={mode === "login"}
+                                    />
+                                </div>
 
-                        <div className="flex items-center justify-between text-[11.5px] mt-0.5">
-                            <label className="flex items-center gap-2 cursor-pointer" style={{ color: T.ink }}>
-                                <input
-                                    type="checkbox"
-                                    checked={rememberMe}
-                                    onChange={e => setRememberMe(e.target.checked)}
-                                    className="rounded"
-                                />
-                                <span>Remember me (30 days)</span>
-                            </label>
-                            <button
-                                type="button"
-                                onClick={() => { setShowForgotModal(true); setForgotStep(1); setForgotError(""); }}
-                                className="font-medium hover:underline"
-                                style={{ color: T.accent }}
-                            >
-                                Forgot password?
-                            </button>
-                        </div>
-
-                        <Btn className="mt-1 justify-center py-2.5" icon={Lock} disabled={loading}>
-                            {loading ? "Authenticating against Police Vault…" : "Log In to Intelligence Platform"}
-                        </Btn>
-
-                        {/* Divider */}
-                        <div className="flex items-center gap-3 my-2">
-                            <div className="flex-1 h-px" style={{ background: T.border }} />
-                            <span className="text-[11px] font-medium" style={{ color: T.inkSoft }}>OR</span>
-                            <div className="flex-1 h-px" style={{ background: T.border }} />
-                        </div>
-
-                        {/* Google Login Button */}
-                        <button
-                            type="button"
-                            onClick={handleGoogleAuth}
-                            className="w-full flex items-center justify-center gap-2.5 py-2.5 px-4 rounded-lg font-medium text-[12.5px] border transition-all hover:bg-slate-50"
-                            style={{ borderColor: T.border, color: T.ink, background: T.bg }}
-                        >
-                            <svg className="w-4 h-4" viewBox="0 0 24 24">
-                                <path fill="#4285F4" d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z" />
-                                <path fill="#34A853" d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z" />
-                                <path fill="#FBBC05" d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.06H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.94l2.85-2.22.81-.63z" />
-                                <path fill="#EA4335" d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.06l3.66 2.84c.87-2.6 3.3-4.52 6.16-4.52z" />
-                            </svg>
-                            <span>Continue with Google / Gmail</span>
-                        </button>
-                    </form>
-                ) : (
-                    /* ---------------- SIGNUP FORM ---------------- */
-                    <form onSubmit={handleSignup} className="flex flex-col gap-3">
-                        {/* Demo Sign Up Quick-fill */}
-                        <div className="flex items-center justify-between p-2.5 rounded-lg border" style={{ background: T.bg2, borderColor: T.border }}>
-                            <div className="text-[11px] leading-tight" style={{ color: T.ink }}>
-                                <strong>Testing Sign Up?</strong> Pre-fill valid officer details:
-                            </div>
-                            <button
-                                type="button"
-                                onClick={fillDemoSignup}
-                                className="px-2.5 py-1 rounded text-[11px] font-semibold border transition-all hover:bg-slate-100 cursor-pointer shadow-xs shrink-0"
-                                style={{ background: T.bg, borderColor: T.border, color: T.primary }}
-                            >
-                                ⚡ Fill Sample Officer
-                            </button>
-                        </div>
-
-                        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                            <Field label="Full Name *">
-                                <input
-                                    style={inputStyle}
-                                    placeholder="e.g. Vikramaditya Sharma"
-                                    value={signupFullName}
-                                    onChange={e => setSignupFullName(e.target.value)}
-                                    disabled={loading}
-                                />
-                            </Field>
-                            <Field label="Police Badge Number">
-                                <input
-                                    style={inputStyle}
-                                    placeholder="e.g. KA-POL-8821"
-                                    value={signupBadge}
-                                    onChange={e => setSignupBadge(e.target.value)}
-                                    disabled={loading}
-                                />
-                            </Field>
-                        </div>
-
-                        <Field label="Official Email Address *">
-                            <input
-                                type="email"
-                                style={inputStyle}
-                                placeholder="name@police.gov.in"
-                                value={signupEmail}
-                                onChange={e => setSignupEmail(e.target.value)}
-                                disabled={loading}
-                            />
-                        </Field>
-
-                        <Field label="Station / District Jurisdiction">
-                            <RegionPicker
-                                regions={data.regions}
-                                value={signupStation}
-                                onChange={v => setSignupStation(v)}
-                                placeholder="Any locality, city, district, or state in India"
-                            />
-                        </Field>
-
-                        <Field label="Username *">
-                            <input
-                                style={inputStyle}
-                                placeholder="officer_vikram (letters, numbers, dot, underscore)"
-                                value={signupUser}
-                                onChange={e => setSignupUser(e.target.value)}
-                                disabled={loading}
-                            />
-                        </Field>
-
-                        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                            <Field label={
-                                <span className="flex items-center justify-between">
-                                    <span>Password *</span>
+                                {/* Input 2: Password */}
+                                <div className="relative">
+                                    <Lock size={16} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
+                                    <input
+                                        type={showLoginPass ? "text" : "password"}
+                                        placeholder="Password"
+                                        value={loginPass}
+                                        onChange={e => setLoginPass(e.target.value)}
+                                        disabled={loading}
+                                        className="w-full pl-10 pr-10 py-2.5 text-xs rounded-xl border border-slate-200 bg-slate-50/50 focus:bg-white focus:border-blue-500 focus:ring-2 focus:ring-blue-100 outline-none transition-all text-slate-800 placeholder-slate-400"
+                                    />
                                     <button
                                         type="button"
-                                        onClick={suggestStrongPass}
-                                        className="text-[10px] font-bold text-blue-600 hover:underline cursor-pointer flex items-center gap-0.5"
+                                        onClick={() => setShowLoginPass(!showLoginPass)}
+                                        className="absolute right-3 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-600 cursor-pointer"
                                     >
-                                        ⚡ Suggest Strong
+                                        {showLoginPass ? <EyeOff size={15} /> : <Eye size={15} />}
                                     </button>
-                                </span>
-                            }>
+                                </div>
+
+                                {/* Remember Me & Forgot Password */}
+                                <div className="flex items-center justify-between text-[11.5px] pt-0.5">
+                                    <label className="flex items-center gap-2 cursor-pointer text-slate-600">
+                                        <input
+                                            type="checkbox"
+                                            checked={rememberMe}
+                                            onChange={e => setRememberMe(e.target.checked)}
+                                            className="rounded border-slate-300 text-blue-600 focus:ring-blue-500"
+                                        />
+                                        <span>Remember Me</span>
+                                    </label>
+                                    <button
+                                        type="button"
+                                        onClick={() => { setShowForgotModal(true); setForgotStep(1); setForgotError(""); }}
+                                        className="font-semibold text-blue-600 hover:underline cursor-pointer"
+                                    >
+                                        Forgot Password?
+                                    </button>
+                                </div>
+
+                                {/* Primary Log In Button */}
+                                <button
+                                    type="submit"
+                                    disabled={loading}
+                                    className="w-full py-2.5 px-4 rounded-xl font-bold text-xs text-white shadow-md transition-all flex items-center justify-center gap-2 mt-1 cursor-pointer bg-gradient-to-r from-blue-600 to-blue-700 hover:from-blue-700 hover:to-blue-800 active:scale-[0.99] disabled:opacity-70"
+                                >
+                                    <LogIn size={15} />
+                                    <span>{loading ? "Authenticating…" : "Log In"}</span>
+                                </button>
+
+                                {/* Divider */}
+                                <div className="flex items-center gap-3 my-2">
+                                    <div className="flex-1 h-px bg-slate-200" />
+                                    <span className="text-[11px] text-slate-400 font-medium">or continue with</span>
+                                    <div className="flex-1 h-px bg-slate-200" />
+                                </div>
+
+                                {/* Google Button */}
+                                <button
+                                    type="button"
+                                    onClick={handleGoogleAuth}
+                                    className="w-full py-2.5 px-4 rounded-xl border border-slate-200 hover:bg-slate-50 transition-all font-semibold text-xs text-slate-700 flex items-center justify-center gap-2.5 shadow-2xs cursor-pointer"
+                                >
+                                    <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24">
+                                        <path fill="#4285F4" d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z" />
+                                        <path fill="#34A853" d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z" />
+                                        <path fill="#FBBC05" d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.06H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.94l2.85-2.22.81-.63z" />
+                                        <path fill="#EA4335" d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.06l3.66 2.84c.87-2.6 3.3-4.52 6.16-4.52z" />
+                                    </svg>
+                                    <span>Continue with Google</span>
+                                </button>
+
+                                {/* Bottom Link */}
+                                <div className="text-center text-xs text-slate-500 mt-2">
+                                    Don't have an account?{" "}
+                                    <button
+                                        type="button"
+                                        onClick={() => switchMode("signup")}
+                                        className="text-blue-600 font-bold hover:underline cursor-pointer"
+                                    >
+                                        Sign Up
+                                    </button>
+                                </div>
+                            </form>
+                        </div>
+
+                        {/* ------------------------------------------------------------- */}
+                        {/* VERTICAL DIVIDER BETWEEN COLUMNS                              */}
+                        {/* ------------------------------------------------------------- */}
+                        <div className="hidden lg:block w-px bg-slate-200 self-stretch my-2 shrink-0" />
+
+                        {/* ------------------------------------------------------------- */}
+                        {/* COLUMN 2: CREATE ACCOUNT (SIGNUP)                              */}
+                        {/* ------------------------------------------------------------- */}
+                        <div className={`w-full lg:w-[48%] flex flex-col ${mode === "login" ? "hidden lg:flex" : "flex"}`}>
+                            {/* Blue User Plus Icon Badge */}
+                            <div className="w-13 h-13 rounded-2xl bg-blue-50 border border-blue-200/80 flex items-center justify-center text-blue-600 shadow-xs mx-auto mb-3.5">
+                                <UserPlus size={26} className="text-blue-600" />
+                            </div>
+                            <h2 className="text-2xl font-bold text-slate-900 text-center tracking-tight">Create Account</h2>
+                            <p className="text-[12px] text-slate-500 text-center mt-1 mb-4">Join CrimeVerse AI for advanced police intelligence</p>
+
+                            {/* Error / Success Banners for Signup */}
+                            {error && mode === "signup" && (
+                                <div className="mb-3 px-3 py-2 rounded-xl text-[11.5px] flex items-center gap-2 border bg-red-50 border-red-200 text-red-700">
+                                    <AlertTriangle size={14} className="shrink-0" />
+                                    <span>{error}</span>
+                                </div>
+                            )}
+                            {successMsg && mode === "signup" && (
+                                <div className="mb-3 px-3 py-2 rounded-xl text-[11.5px] flex items-center gap-2 border bg-emerald-50 border-emerald-200 text-emerald-700">
+                                    <CheckCircle2 size={14} className="shrink-0" />
+                                    <span>{successMsg}</span>
+                                </div>
+                            )}
+
+                            {/* Sign Up Form */}
+                            <form onSubmit={handleSignup} className="flex flex-col gap-2.5">
+                                {/* 1. Full Name */}
                                 <div className="relative">
+                                    <UserIcon size={16} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
+                                    <input
+                                        type="text"
+                                        placeholder="Full Name *"
+                                        value={signupFullName}
+                                        onChange={e => setSignupFullName(e.target.value)}
+                                        disabled={loading}
+                                        className="w-full pl-10 pr-3.5 py-2 text-xs rounded-xl border border-slate-200 bg-slate-50/50 focus:bg-white focus:border-blue-500 focus:ring-2 focus:ring-blue-100 outline-none transition-all text-slate-800 placeholder-slate-400"
+                                        autoFocus={mode === "signup"}
+                                    />
+                                </div>
+
+                                {/* 2. Police Badge Number */}
+                                <div className="relative">
+                                    <Shield size={16} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
+                                    <input
+                                        type="text"
+                                        placeholder="Police Badge Number *"
+                                        value={signupBadge}
+                                        onChange={e => setSignupBadge(e.target.value)}
+                                        disabled={loading}
+                                        className="w-full pl-10 pr-3.5 py-2 text-xs rounded-xl border border-slate-200 bg-slate-50/50 focus:bg-white focus:border-blue-500 focus:ring-2 focus:ring-blue-100 outline-none transition-all text-slate-800 placeholder-slate-400"
+                                    />
+                                </div>
+
+                                {/* 3. Official Email Address */}
+                                <div className="relative">
+                                    <Mail size={16} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
+                                    <input
+                                        type="email"
+                                        placeholder="Official Email Address *"
+                                        value={signupEmail}
+                                        onChange={e => setSignupEmail(e.target.value)}
+                                        disabled={loading}
+                                        className="w-full pl-10 pr-3.5 py-2 text-xs rounded-xl border border-slate-200 bg-slate-50/50 focus:bg-white focus:border-blue-500 focus:ring-2 focus:ring-blue-100 outline-none transition-all text-slate-800 placeholder-slate-400"
+                                    />
+                                </div>
+
+                                {/* 4. Station / Region */}
+                                <div className="relative">
+                                    <Landmark size={16} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400 z-10 pointer-events-none" />
+                                    <RegionPicker
+                                        regions={data.regions}
+                                        value={signupStation}
+                                        onChange={v => setSignupStation(v)}
+                                        placeholder="Station / Region *"
+                                        inputClassName="w-full pl-10 pr-3.5 py-2 text-xs rounded-xl border border-slate-200 bg-slate-50/50 focus:bg-white focus:border-blue-500 focus:ring-2 focus:ring-blue-100 outline-none transition-all text-slate-800 placeholder-slate-400"
+                                    />
+                                </div>
+
+                                {/* 5. Username */}
+                                <div className="relative">
+                                    <UserIcon size={16} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
+                                    <input
+                                        type="text"
+                                        placeholder="Username *"
+                                        value={signupUser}
+                                        onChange={e => setSignupUser(e.target.value)}
+                                        disabled={loading}
+                                        className="w-full pl-10 pr-3.5 py-2 text-xs rounded-xl border border-slate-200 bg-slate-50/50 focus:bg-white focus:border-blue-500 focus:ring-2 focus:ring-blue-100 outline-none transition-all text-slate-800 placeholder-slate-400"
+                                    />
+                                </div>
+
+                                {/* 6. Password */}
+                                <div className="relative">
+                                    <Lock size={16} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
                                     <input
                                         type={showSignupPass ? "text" : "password"}
-                                        style={{ ...inputStyle, paddingRight: 36 }}
-                                        placeholder="Min 12 characters"
+                                        placeholder="Password *"
                                         value={signupPass}
                                         onChange={e => setSignupPass(e.target.value)}
                                         disabled={loading}
+                                        className="w-full pl-10 pr-10 py-2 text-xs rounded-xl border border-slate-200 bg-slate-50/50 focus:bg-white focus:border-blue-500 focus:ring-2 focus:ring-blue-100 outline-none transition-all text-slate-800 placeholder-slate-400"
                                     />
                                     <button
                                         type="button"
                                         onClick={() => setShowSignupPass(!showSignupPass)}
-                                        className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-600"
+                                        className="absolute right-3 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-600 cursor-pointer"
                                     >
-                                        {showSignupPass ? <EyeOff size={14} /> : <Eye size={14} />}
+                                        {showSignupPass ? <EyeOff size={15} /> : <Eye size={15} />}
                                     </button>
                                 </div>
-                            </Field>
 
-                            <Field label="Confirm Password *">
+                                {/* 7. Confirm Password */}
                                 <div className="relative">
+                                    <Lock size={16} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
                                     <input
                                         type={showSignupConfirm ? "text" : "password"}
-                                        style={{ ...inputStyle, paddingRight: 36 }}
-                                        placeholder="Repeat password"
+                                        placeholder="Confirm Password *"
                                         value={signupConfirm}
                                         onChange={e => setSignupConfirm(e.target.value)}
                                         disabled={loading}
+                                        className="w-full pl-10 pr-10 py-2 text-xs rounded-xl border border-slate-200 bg-slate-50/50 focus:bg-white focus:border-blue-500 focus:ring-2 focus:ring-blue-100 outline-none transition-all text-slate-800 placeholder-slate-400"
                                     />
                                     <button
                                         type="button"
                                         onClick={() => setShowSignupConfirm(!showSignupConfirm)}
-                                        className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-600"
+                                        className="absolute right-3 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-600 cursor-pointer"
                                     >
-                                        {showSignupConfirm ? <EyeOff size={14} /> : <Eye size={14} />}
+                                        {showSignupConfirm ? <EyeOff size={15} /> : <Eye size={15} />}
                                     </button>
                                 </div>
-                            </Field>
+
+                                {/* Password Requirements Box */}
+                                <div className="bg-[#F0F7FF] border border-[#BFDBFE] rounded-xl p-2.5 text-slate-700 my-0.5">
+                                    <div className="flex items-center justify-between font-bold text-[11px] text-slate-800 mb-1.5">
+                                        <div className="flex items-center gap-1.5">
+                                            <Shield size={13} className="text-blue-600 fill-blue-600 shrink-0" />
+                                            <span>Password Requirements:</span>
+                                        </div>
+                                        <button
+                                            type="button"
+                                            onClick={suggestStrongPass}
+                                            className="text-[10px] text-blue-600 font-bold hover:underline cursor-pointer"
+                                        >
+                                            ⚡ Auto-fill
+                                        </button>
+                                    </div>
+                                    <div className="flex flex-col gap-1 text-[10.5px]">
+                                        <div className="flex items-center gap-1.5">
+                                            {signupChecks.lenOk ? (
+                                                <Check size={13} className="text-emerald-600 stroke-[3] shrink-0" />
+                                            ) : (
+                                                <span className="w-3 text-center text-slate-400">•</span>
+                                            )}
+                                            <span className={signupChecks.lenOk ? "text-emerald-700 font-semibold" : "text-slate-500"}>
+                                                At least 12 characters
+                                            </span>
+                                        </div>
+                                        <div className="flex items-center gap-1.5">
+                                            {signupChecks.upperOk && signupChecks.lowerOk ? (
+                                                <Check size={13} className="text-emerald-600 stroke-[3] shrink-0" />
+                                            ) : (
+                                                <span className="w-3 text-center text-slate-400">•</span>
+                                            )}
+                                            <span className={signupChecks.upperOk && signupChecks.lowerOk ? "text-emerald-700 font-semibold" : "text-slate-500"}>
+                                                One uppercase & lowercase letter
+                                            </span>
+                                        </div>
+                                        <div className="flex items-center gap-1.5">
+                                            {signupChecks.numOk && signupChecks.specOk ? (
+                                                <Check size={13} className="text-emerald-600 stroke-[3] shrink-0" />
+                                            ) : (
+                                                <span className="w-3 text-center text-slate-400">•</span>
+                                            )}
+                                            <span className={signupChecks.numOk && signupChecks.specOk ? "text-emerald-700 font-semibold" : "text-slate-500"}>
+                                                One number and special character
+                                            </span>
+                                        </div>
+                                    </div>
+                                </div>
+
+                                {/* Primary Create Account Button */}
+                                <button
+                                    type="submit"
+                                    disabled={loading}
+                                    className="w-full py-2.5 px-4 rounded-xl font-bold text-xs text-white shadow-md transition-all flex items-center justify-center gap-2 cursor-pointer bg-gradient-to-r from-blue-600 to-blue-700 hover:from-blue-700 hover:to-blue-800 active:scale-[0.99] disabled:opacity-70 mt-1"
+                                >
+                                    <Users size={15} />
+                                    <span>{loading ? "Registering Officer…" : "Create Account"}</span>
+                                </button>
+
+                                {/* Divider */}
+                                <div className="flex items-center gap-3 my-1">
+                                    <div className="flex-1 h-px bg-slate-200" />
+                                    <span className="text-[11px] text-slate-400 font-medium">or continue with</span>
+                                    <div className="flex-1 h-px bg-slate-200" />
+                                </div>
+
+                                {/* Google Sign Up Button */}
+                                <button
+                                    type="button"
+                                    onClick={handleGoogleAuth}
+                                    className="w-full py-2.5 px-4 rounded-xl border border-slate-200 hover:bg-slate-50 transition-all font-semibold text-xs text-slate-700 flex items-center justify-center gap-2.5 shadow-2xs cursor-pointer"
+                                >
+                                    <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24">
+                                        <path fill="#4285F4" d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z" />
+                                        <path fill="#34A853" d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z" />
+                                        <path fill="#FBBC05" d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.06H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.94l2.85-2.22.81-.63z" />
+                                        <path fill="#EA4335" d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.06l3.66 2.84c.87-2.6 3.3-4.52 6.16-4.52z" />
+                                    </svg>
+                                    <span>Sign Up with Google</span>
+                                </button>
+
+                                {/* Bottom Link */}
+                                <div className="text-center text-xs text-slate-500 mt-1.5">
+                                    Already have an account?{" "}
+                                    <button
+                                        type="button"
+                                        onClick={() => switchMode("login")}
+                                        className="text-blue-600 font-bold hover:underline cursor-pointer"
+                                    >
+                                        Login
+                                    </button>
+                                </div>
+                            </form>
                         </div>
 
-                        {/* Live Password Strength Meter */}
-                        {signupPass.length > 0 && (
-                            <div className="p-3 rounded-lg border text-[11px]" style={{ background: T.bg2, borderColor: T.border }}>
-                                <div className="flex items-center justify-between font-semibold mb-1.5">
-                                    <span style={{ color: T.ink }}>Password Strength:</span>
-                                    <span style={{ color: signupChecks.color }}>{signupChecks.label}</span>
-                                </div>
-                                <div className="w-full h-1.5 rounded-full overflow-hidden mb-2.5" style={{ background: "#E2E8F0" }}>
-                                    <div
-                                        className="h-full transition-all duration-300"
-                                        style={{
-                                            width: `${(signupChecks.score / 4) * 100}%`,
-                                            background: signupChecks.color
-                                        }}
-                                    />
-                                </div>
+                    </div>
 
-                                {/* Live Requirements Checklist */}
-                                <div className="grid grid-cols-2 gap-x-2 gap-y-1 text-[10.5px]">
-                                    <div className="flex items-center gap-1.5" style={{ color: signupChecks.lenOk ? T.success : T.inkSoft }}>
-                                        {signupChecks.lenOk ? <Check size={12} strokeWidth={3} /> : <span className="w-3 text-center">•</span>}
-                                        <span>At least 12 characters</span>
-                                    </div>
-                                    <div className="flex items-center gap-1.5" style={{ color: signupChecks.upperOk ? T.success : T.inkSoft }}>
-                                        {signupChecks.upperOk ? <Check size={12} strokeWidth={3} /> : <span className="w-3 text-center">•</span>}
-                                        <span>Uppercase letter (A-Z)</span>
-                                    </div>
-                                    <div className="flex items-center gap-1.5" style={{ color: signupChecks.lowerOk ? T.success : T.inkSoft }}>
-                                        {signupChecks.lowerOk ? <Check size={12} strokeWidth={3} /> : <span className="w-3 text-center">•</span>}
-                                        <span>Lowercase letter (a-z)</span>
-                                    </div>
-                                    <div className="flex items-center gap-1.5" style={{ color: signupChecks.numOk ? T.success : T.inkSoft }}>
-                                        {signupChecks.numOk ? <Check size={12} strokeWidth={3} /> : <span className="w-3 text-center">•</span>}
-                                        <span>Numeric digit (0-9)</span>
-                                    </div>
-                                    <div className="flex items-center gap-1.5" style={{ color: signupChecks.specOk ? T.success : T.inkSoft }}>
-                                        {signupChecks.specOk ? <Check size={12} strokeWidth={3} /> : <span className="w-3 text-center">•</span>}
-                                        <span>Special character (!@#$)</span>
-                                    </div>
-                                    <div className="flex items-center gap-1.5" style={{ color: signupChecks.notUser && signupChecks.notEm ? T.success : T.inkSoft }}>
-                                        {signupChecks.notUser && signupChecks.notEm ? <Check size={12} strokeWidth={3} /> : <span className="w-3 text-center">•</span>}
-                                        <span>No username / email prefix</span>
-                                    </div>
-                                    <div className="flex items-center gap-1.5" style={{ color: signupChecks.notCommon ? T.success : T.inkSoft }}>
-                                        {signupChecks.notCommon ? <Check size={12} strokeWidth={3} /> : <span className="w-3 text-center">•</span>}
-                                        <span>Not a common password</span>
-                                    </div>
-                                    <div className="flex items-center gap-1.5" style={{ color: signupChecks.matchOk ? T.success : T.inkSoft }}>
-                                        {signupChecks.matchOk ? <Check size={12} strokeWidth={3} /> : <span className="w-3 text-center">•</span>}
-                                        <span>Passwords match exactly</span>
-                                    </div>
-                                </div>
-                            </div>
-                        )}
-
-                        <div className="text-[10.5px] px-3 py-2 rounded-lg border" style={{ background: T.bg2, borderColor: T.border, color: T.inkSoft }}>
-                            <strong>Security Notice:</strong> Public registrations are assigned the <strong>Officer</strong> role with database encryption. Administrative privileges require internal approval by an existing State Police Admin.
+                    {/* Quick Demo Credentials Footer Strip */}
+                    <div className="mt-4 pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2 text-[10.5px] text-slate-400">
+                        <div className="flex items-center gap-1.5">
+                            <ShieldCheck size={13} className="text-emerald-600" />
+                            <span>Argon2id Encrypted • Role-Based Access Control • Active Audit Vault</span>
                         </div>
+                        <div className="flex items-center gap-2">
+                            <span className="font-medium text-slate-500">Quick Test:</span>
+                            <button
+                                type="button"
+                                onClick={fillDemoAdmin}
+                                className="px-2 py-0.5 rounded bg-blue-50 text-blue-700 font-bold hover:bg-blue-100 transition-all border border-blue-200 cursor-pointer"
+                            >
+                                Admin (LINA)
+                            </button>
+                            <button
+                                type="button"
+                                onClick={fillDemoOfficer}
+                                className="px-2 py-0.5 rounded bg-emerald-50 text-emerald-700 font-bold hover:bg-emerald-100 transition-all border border-emerald-200 cursor-pointer"
+                            >
+                                Officer (Sharma)
+                            </button>
+                            <button
+                                type="button"
+                                onClick={fillDemoSignup}
+                                className="px-2 py-0.5 rounded bg-slate-100 text-slate-700 font-bold hover:bg-slate-200 transition-all border border-slate-200 cursor-pointer"
+                            >
+                                ⚡ Sample Officer
+                            </button>
+                        </div>
+                    </div>
 
-                        <Btn
-                            className="mt-1 justify-center py-2.5"
-                            icon={UserPlus}
-                            disabled={loading}
-                        >
-                            {loading ? "Registering Officer Account…" : "Create Official Officer Account"}
-                        </Btn>
-
-                        <button
-                            type="button"
-                            onClick={handleGoogleAuth}
-                            className="w-full flex items-center justify-center gap-2 py-2 px-4 rounded-lg font-medium text-[12px] border transition-all hover:bg-slate-50 mt-1"
-                            style={{ borderColor: T.border, color: T.ink, background: T.bg }}
-                        >
-                            <svg className="w-3.5 h-3.5" viewBox="0 0 24 24">
-                                <path fill="#4285F4" d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z" />
-                                <path fill="#34A853" d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z" />
-                                <path fill="#FBBC05" d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.06H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.94l2.85-2.22.81-.63z" />
-                                <path fill="#EA4335" d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.06l3.66 2.84c.87-2.6 3.3-4.52 6.16-4.52z" />
-                            </svg>
-                            <span>Sign up with Google / Gmail</span>
-                        </button>
-                    </form>
-                )}
-
-                {/* Footer Security Badge */}
-                <div className="text-[10px] text-center mt-5 pt-3 border-t flex items-center justify-center gap-1.5" style={{ borderColor: T.border, color: T.inkSoft }}>
-                    <ShieldCheck size={13} style={{ color: T.success }} />
-                    <span>Argon2id Encrypted • Role-Based Access Control • Audit Logging Active</span>
                 </div>
-            </Card>
+            </div>
 
             {/* Forgot / Reset Password Modal */}
             {showForgotModal && (
