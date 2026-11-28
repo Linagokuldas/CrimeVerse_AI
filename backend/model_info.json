@@ -1,0 +1,17 @@
+{
+    "project": "CRIMEVERSE AI",
+    "task": "Financial Transaction Fraud Detection",
+    "algorithm": "Random Forest",
+    "random_forest": {
+        "trees": 50,
+        "max_depth": 12,
+        "training_type": "Stratified Random Split"
+    },
+    "temporal_random_forest": {
+        "trees": 50,
+        "max_depth": 12,
+        "training_type": "Time-Based Split",
+        "training_steps": "1-355",
+        "testing_steps": "356-743"
+    }
+}

@@ -32,6 +32,9 @@ Thumbs.db
 .vscode/
 *.swp
 *.swo
+*.bak
+*.bak*
+scratch/
 
 # ── Secrets ───────────────────────────────────────────────────────
 .env

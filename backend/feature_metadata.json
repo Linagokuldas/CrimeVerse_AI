@@ -1,0 +1,40 @@
+{
+    "random_forest_features": [
+        "step",
+        "amount",
+        "oldbalanceOrg",
+        "newbalanceOrig",
+        "oldbalanceDest",
+        "newbalanceDest",
+        "balance_orig_error",
+        "balance_dest_error",
+        "orig_balance_zero",
+        "dest_balance_zero",
+        "type_CASH_IN",
+        "type_CASH_OUT",
+        "type_DEBIT",
+        "type_PAYMENT",
+        "type_TRANSFER"
+    ],
+    "temporal_random_forest_features": [
+        "step",
+        "amount",
+        "oldbalanceOrg",
+        "newbalanceOrig",
+        "oldbalanceDest",
+        "newbalanceDest",
+        "balance_orig_error",
+        "balance_dest_error",
+        "orig_balance_zero",
+        "dest_balance_zero",
+        "type_CASH_IN",
+        "type_CASH_OUT",
+        "type_DEBIT",
+        "type_PAYMENT",
+        "type_TRANSFER"
+    ],
+    "random_forest_threshold": 0.5,
+    "temporal_random_forest_threshold": 0.5,
+    "target_column": "isFraud",
+    "dataset": "PaySim Synthetic Mobile Money Dataset"
+}
