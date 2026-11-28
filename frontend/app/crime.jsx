@@ -826,6 +826,36 @@ function AuthScreen({ app, onLogin, toast, existingSession, onContinueToDashboar
 
     const signupChecks = evalChecks(signupPass, signupUser, signupEmail, signupConfirm);
 
+    // Quick Fill Helpers for Testing and Development
+    const fillDemoAdmin = () => {
+        setLoginIdent("LINA");
+        setLoginPass("Admin@12345678");
+        setError("");
+    };
+
+    const fillDemoOfficer = () => {
+        setLoginIdent("officer_sharma");
+        setLoginPass("Officer@12345678");
+        setError("");
+    };
+
+    const suggestStrongPass = () => {
+        const strong = "PoliceVault@2026!";
+        setSignupPass(strong);
+        setSignupConfirm(strong);
+        setError("");
+    };
+
+    const fillDemoSignup = () => {
+        const rnd = Math.floor(1000 + Math.random() * 9000);
+        setSignupFullName("Sub-Inspector Rajesh Kumar");
+        setSignupBadge(`KA-POL-${rnd}`);
+        setSignupEmail(`rajesh.${rnd}@police.state.gov.in`);
+        setSignupStation("State Police HQ");
+        setSignupUser(`officer_rajesh_${rnd}`);
+        suggestStrongPass();
+    };
+
     // Login Handler
     const handleLogin = async (e) => {
         e && e.preventDefault();
@@ -887,12 +917,16 @@ function AuthScreen({ app, onLogin, toast, existingSession, onContinueToDashboar
         setSuccessMsg("");
 
         if (!signupFullName.trim()) { setError("Full name is required."); return; }
-        if (!signupEmail.trim()) { setError("Official police email address is required."); return; }
-        if (!signupUser.trim()) { setError("Username is required."); return; }
-        if (!signupChecks.allReqsMet) {
-            setError("Please satisfy all password complexity and matching criteria.");
-            return;
-        }
+        if (!signupEmail.trim() || !signupEmail.includes("@")) { setError("Official police email address is required (e.g. officer@police.gov.in)."); return; }
+        if (!signupUser.trim() || signupUser.trim().length < 4) { setError("Username must be between 4 and 30 characters."); return; }
+        if (!signupPass) { setError("Password is required."); return; }
+        if (signupPass.length < 12) { setError("Password must be at least 12 characters long."); return; }
+        if (!signupChecks.upperOk) { setError("Password must contain at least one uppercase letter (A-Z)."); return; }
+        if (!signupChecks.lowerOk) { setError("Password must contain at least one lowercase letter (a-z)."); return; }
+        if (!signupChecks.numOk) { setError("Password must contain at least one number (0-9)."); return; }
+        if (!signupChecks.specOk) { setError("Password must contain at least one special character (!@#$%^&*)."); return; }
+        if (!signupChecks.notUser || !signupChecks.notEm) { setError("Password must not contain your username or email prefix."); return; }
+        if (!signupChecks.matchOk) { setError("Passwords do not match."); return; }
 
         setLoading(true);
         try {
@@ -1118,6 +1152,42 @@ function AuthScreen({ app, onLogin, toast, existingSession, onContinueToDashboar
                 {/* ---------------- LOGIN FORM ---------------- */}
                 {mode === "login" ? (
                     <form onSubmit={handleLogin} className="flex flex-col gap-3.5">
+                        {/* Quick Demo Access Card */}
+                        <div className="p-3 rounded-lg border text-[11.5px]" style={{ background: T.bg2, borderColor: T.border }}>
+                            <div className="font-semibold mb-2 flex items-center justify-between" style={{ color: T.ink }}>
+                                <span>Quick Demo Credentials (Click to Auto-fill)</span>
+                                <span className="text-[10px] font-normal" style={{ color: T.inkSoft }}>Pre-configured</span>
+                            </div>
+                            <div className="grid grid-cols-2 gap-2">
+                                <button
+                                    type="button"
+                                    onClick={fillDemoAdmin}
+                                    className="p-2 rounded border text-left transition-all hover:border-blue-400 hover:shadow-xs cursor-pointer"
+                                    style={{ background: T.bg, borderColor: T.border }}
+                                >
+                                    <div className="font-bold flex items-center justify-between" style={{ color: T.primary }}>
+                                        <span>Administrator</span>
+                                        <span className="text-[9px] uppercase font-bold px-1 rounded bg-blue-100 text-blue-700">Admin</span>
+                                    </div>
+                                    <div className="text-[11px] truncate mt-0.5" style={{ color: T.ink }}>User: <strong>LINA</strong></div>
+                                    <div className="text-[10px]" style={{ color: T.inkSoft }}>Pass: Admin@12345678</div>
+                                </button>
+                                <button
+                                    type="button"
+                                    onClick={fillDemoOfficer}
+                                    className="p-2 rounded border text-left transition-all hover:border-emerald-400 hover:shadow-xs cursor-pointer"
+                                    style={{ background: T.bg, borderColor: T.border }}
+                                >
+                                    <div className="font-bold flex items-center justify-between" style={{ color: T.accent }}>
+                                        <span>Police Officer</span>
+                                        <span className="text-[9px] uppercase font-bold px-1 rounded bg-emerald-100 text-emerald-700">Officer</span>
+                                    </div>
+                                    <div className="text-[11px] truncate mt-0.5" style={{ color: T.ink }}>User: <strong>officer_sharma</strong></div>
+                                    <div className="text-[10px]" style={{ color: T.inkSoft }}>Pass: Officer@12345678</div>
+                                </button>
+                            </div>
+                        </div>
+
                         <Field label="Username or Official Email">
                             <input
                                 style={inputStyle}
@@ -1199,6 +1269,21 @@ function AuthScreen({ app, onLogin, toast, existingSession, onContinueToDashboar
                 ) : (
                     /* ---------------- SIGNUP FORM ---------------- */
                     <form onSubmit={handleSignup} className="flex flex-col gap-3">
+                        {/* Demo Sign Up Quick-fill */}
+                        <div className="flex items-center justify-between p-2.5 rounded-lg border" style={{ background: T.bg2, borderColor: T.border }}>
+                            <div className="text-[11px] leading-tight" style={{ color: T.ink }}>
+                                <strong>Testing Sign Up?</strong> Pre-fill valid officer details:
+                            </div>
+                            <button
+                                type="button"
+                                onClick={fillDemoSignup}
+                                className="px-2.5 py-1 rounded text-[11px] font-semibold border transition-all hover:bg-slate-100 cursor-pointer shadow-xs shrink-0"
+                                style={{ background: T.bg, borderColor: T.border, color: T.primary }}
+                            >
+                                ⚡ Fill Sample Officer
+                            </button>
+                        </div>
+
                         <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                             <Field label="Full Name *">
                                 <input
@@ -1251,7 +1336,18 @@ function AuthScreen({ app, onLogin, toast, existingSession, onContinueToDashboar
                         </Field>
 
                         <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                            <Field label="Password *">
+                            <Field label={
+                                <span className="flex items-center justify-between">
+                                    <span>Password *</span>
+                                    <button
+                                        type="button"
+                                        onClick={suggestStrongPass}
+                                        className="text-[10px] font-bold text-blue-600 hover:underline cursor-pointer flex items-center gap-0.5"
+                                    >
+                                        ⚡ Suggest Strong
+                                    </button>
+                                </span>
+                            }>
                                 <div className="relative">
                                     <input
                                         type={showSignupPass ? "text" : "password"}
@@ -1354,7 +1450,7 @@ function AuthScreen({ app, onLogin, toast, existingSession, onContinueToDashboar
                         <Btn
                             className="mt-1 justify-center py-2.5"
                             icon={UserPlus}
-                            disabled={loading || !signupChecks.allReqsMet}
+                            disabled={loading}
                         >
                             {loading ? "Registering Officer Account…" : "Create Official Officer Account"}
                         </Btn>
