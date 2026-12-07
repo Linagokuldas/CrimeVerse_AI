@@ -262,6 +262,14 @@ class FIRBase(BaseModel):
     investigation_status: Optional[str] = "Pending Assignment"
     officer_id: Optional[str] = None
     case_id: Optional[str] = None
+    state: Optional[str] = None
+    city: Optional[str] = None
+    locality: Optional[str] = None
+    incident_time: Optional[str] = None
+    latitude: Optional[float] = None
+    longitude: Optional[float] = None
+    geo_precision: Optional[str] = None
+    geo_source: Optional[str] = None
     assignment_history: List[Any] = []
     status_history: List[Any] = []
 
@@ -275,6 +283,12 @@ class FIRCreateRequest(BaseModel):
     station: str
     district: str
     incident_location: Optional[str] = None
+    state: Optional[str] = None
+    city: Optional[str] = None
+    locality: Optional[str] = None
+    incident_time: Optional[str] = None
+    latitude: Optional[float] = None
+    longitude: Optional[float] = None
     complainant_id: Optional[str] = None
     narrative: str
     officer_id: Optional[str] = None
@@ -510,8 +524,21 @@ class GISFilterRequest(BaseModel):
     category: Optional[str] = None
     status: Optional[str] = None
     station: Optional[str] = None
+    state: Optional[str] = None
+    district: Optional[str] = None
+    city: Optional[str] = None
     date_from: Optional[str] = None
     date_to: Optional[str] = None
+
+
+class GISGeocodeRequest(BaseModel):
+    query: Optional[str] = None
+    locality: Optional[str] = None
+    city: Optional[str] = None
+    district: Optional[str] = None
+    state: Optional[str] = None
+    fir_id: Optional[str] = None
+    allow_live_nominatim: Optional[bool] = False
 
 # ==============================================================================
 # PHASE 20: AUTHENTICATION & USER MANAGEMENT SCHEMAS
@@ -555,6 +582,7 @@ class UserRoleUpdateRequest(BaseModel):
 
 class UserStatusUpdateRequest(BaseModel):
     active: bool
+    verification_status: Optional[str] = None
 
 class GoogleAuthInitRequest(BaseModel):
     redirect_uri: Optional[str] = None

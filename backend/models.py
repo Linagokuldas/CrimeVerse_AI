@@ -171,6 +171,14 @@ class FIR(Base):
     investigation_status = Column(String, nullable=True) # Pending Assignment, Assigned, Under Investigation, Chargesheet Filed, Closed
     officer_id      = Column(String, nullable=True)
     case_id         = Column(String, nullable=True)
+    state           = Column(String, nullable=True, index=True)
+    city            = Column(String, nullable=True, index=True)
+    locality        = Column(String, nullable=True)
+    incident_time   = Column(String, nullable=True)
+    latitude        = Column(Float, nullable=True)
+    longitude       = Column(Float, nullable=True)
+    geo_precision   = Column(String, nullable=True)
+    geo_source      = Column(String, nullable=True)
     assignment_history = Column(JSON, default=[])
     status_history  = Column(JSON, default=[])
 
@@ -296,6 +304,22 @@ class Region(Base):
     __tablename__ = "regions"
     id   = Column(Integer, primary_key=True, index=True, autoincrement=True)
     name = Column(String, unique=True)
+
+
+class GeocodeCache(Base):
+    __tablename__   = "geocode_cache"
+    id              = Column(String, primary_key=True, index=True)
+    query_key       = Column(String, unique=True, index=True, nullable=False)
+    normalized_name = Column(String, nullable=True)
+    state           = Column(String, nullable=True)
+    district        = Column(String, nullable=True)
+    city            = Column(String, nullable=True)
+    locality        = Column(String, nullable=True)
+    latitude        = Column(Float, nullable=True)
+    longitude       = Column(Float, nullable=True)
+    precision       = Column(String, nullable=False, default="Unmapped")
+    source          = Column(String, nullable=True)
+    created_at      = Column(String, nullable=True)
 
 
 class RelationshipGraphSnapshot(Base):

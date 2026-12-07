@@ -262,39 +262,97 @@ def generate_investigation_graph_and_timeline(
     all_rels = db.query(models.Relationship).all()
     all_reports = db.query(models.IntelligenceReport).all()
 
+    # Build bidirectional Case <-> FIR map (supports both Case.linked_fir_ids and FIR.case_id)
+    case_to_firs: Dict[str, Set[str]] = {c.id: set(c.linked_fir_ids or []) for c in all_cases}
+    fir_to_cases: Dict[str, Set[str]] = {}
+    for c in all_cases:
+        for fid in (c.linked_fir_ids or []):
+            fir_to_cases.setdefault(fid, set()).add(c.id)
+    for f in all_firs:
+        if f.case_id:
+            fir_to_cases.setdefault(f.id, set()).add(f.case_id)
+            if f.case_id in case_to_firs:
+                case_to_firs[f.case_id].add(f.id)
+
+    person_filter_ids = set(filters.get("person_ids") or [])
+
     # Scope resolution:
-    if scope == "all" or (not selected_case_ids and not selected_fir_ids):
-        target_cases = all_cases
-        target_firs = all_firs
+    if scope == "all" or (not selected_case_ids and not selected_fir_ids and not person_filter_ids):
+        target_cases = list(all_cases)
+        target_firs = list(all_firs)
     else:
         case_set = set(selected_case_ids)
         fir_set = set(selected_fir_ids)
 
+        # Include Cases & FIRs directly linked to selected individuals
+        if person_filter_ids:
+            for c in all_cases:
+                if (
+                    c.officer_id in person_filter_ids
+                    or any(sid in person_filter_ids for sid in (c.suspect_ids or []))
+                    or any(vid in person_filter_ids for vid in (c.victim_ids or []))
+                    or any(wid in person_filter_ids for wid in (c.witness_ids or []))
+                ):
+                    case_set.add(c.id)
+            for f in all_firs:
+                if f.complainant_id in person_filter_ids or f.officer_id in person_filter_ids:
+                    fir_set.add(f.id)
+            for v in all_victims:
+                if v.person_id in person_filter_ids:
+                    if v.case_id: case_set.add(v.case_id)
+                    if v.fir_id: fir_set.add(v.fir_id)
+            for w in all_witnesses:
+                if w.person_id in person_filter_ids:
+                    if w.case_id: case_set.add(w.case_id)
+                    if w.fir_id: fir_set.add(w.fir_id)
+            for rep in all_reports:
+                if rep.person_id in person_filter_ids:
+                    if rep.case_id: case_set.add(rep.case_id)
+                    if rep.fir_id: fir_set.add(rep.fir_id)
+
         # Cross-include FIRs linked to chosen cases
-        for c in all_cases:
-            if c.id in case_set:
-                for fid in (c.linked_fir_ids or []):
-                    fir_set.add(fid)
+        for cid in list(case_set):
+            for fid in case_to_firs.get(cid, set()):
+                fir_set.add(fid)
 
         # Cross-include Cases linked to chosen FIRs
-        for f in all_firs:
-            if f.id in fir_set and f.case_id:
-                case_set.add(f.case_id)
+        for fid in list(fir_set):
+            for cid in fir_to_cases.get(fid, set()):
+                case_set.add(cid)
 
         target_cases = [c for c in all_cases if c.id in case_set]
         target_firs = [f for f in all_firs if f.id in fir_set]
 
-    # Optional Station Filter
+    # Optional Station, Category, Status & Date Filters
     station_filter = filters.get("station")
     if station_filter and station_filter != "All":
         target_cases = [c for c in target_cases if c.station == station_filter]
         target_firs = [f for f in target_firs if f.station == station_filter]
 
-    # Optional Status Filter
+    category_filter = filters.get("category")
+    if category_filter and category_filter != "All":
+        target_cases = [c for c in target_cases if c.category == category_filter]
+        target_firs = [f for f in target_firs if f.category == category_filter]
+
     status_filter = filters.get("status")
     if status_filter and status_filter != "All":
         target_cases = [c for c in target_cases if c.status == status_filter]
-        target_firs = [f for f in target_firs if f.status == status_filter]
+        target_firs = [f for f in target_firs if (f.investigation_status == status_filter or f.status == status_filter)]
+
+    start_date_filter = (filters.get("start_date") or "").strip()
+    end_date_filter = (filters.get("end_date") or "").strip()
+    if start_date_filter or end_date_filter:
+        def _in_date_window(dt_val: Optional[str]) -> bool:
+            if not dt_val:
+                return True
+            d_part = str(dt_val).strip()[:10]
+            if start_date_filter and d_part < start_date_filter:
+                return False
+            if end_date_filter and d_part > end_date_filter:
+                return False
+            return True
+        target_firs = [f for f in target_firs if _in_date_window(f.occurrence_date or f.filed_date)]
+        target_cases = [c for c in target_cases if _in_date_window(c.incident_date or c.created_at)]
 
     target_case_ids = {c.id for c in target_cases}
     target_fir_ids = {f.id for f in target_firs}
@@ -331,15 +389,30 @@ def generate_investigation_graph_and_timeline(
         source_excerpt: str = "",
         confidence: float = 1.0,
         verification_status: str = "Verified",
-        is_cross: bool = False
+        is_cross: bool = False,
+        relationship_tier: Optional[str] = None
     ):
         if not src or not tgt or src == tgt:
             return
+        rel_type_filter = (filters.get("relationship_type") or "").strip()
+        if rel_type_filter and rel_type_filter != "All":
+            if rel_type_filter.lower() not in (rel_type or "").lower() and rel_type_filter.lower() != (relationship_tier or "").lower():
+                return
+
         edge_key = (src, tgt, rel_type)
         rev_key = (tgt, src, rel_type)
         if edge_key in edge_keys or rev_key in edge_keys:
             return
         edge_keys.add(edge_key)
+
+        eff_tier = relationship_tier
+        if not eff_tier:
+            if verification_status != "Verified":
+                eff_tier = "AI-Extracted"
+            elif any(k in (source_doc_type or "").lower() for k in ("witness", "statement", "report", "victim")):
+                eff_tier = "Alleged"
+            else:
+                eff_tier = "Confirmed"
 
         edge_id = f"rel_{src}_{tgt}_{uuid.uuid4().hex[:6]}"
         edges_list.append({
@@ -349,6 +422,7 @@ def generate_investigation_graph_and_timeline(
             "source_type": src_type,
             "target_type": tgt_type,
             "relationship_type": rel_type,
+            "relationship_tier": eff_tier,
             "source_document_type": source_doc_type,
             "source_id": source_id,
             "source_title": source_title,
@@ -366,7 +440,8 @@ def generate_investigation_graph_and_timeline(
             "source_title": source_title,
             "excerpt": source_excerpt,
             "confidence": confidence,
-            "verification_status": verification_status
+            "verification_status": verification_status,
+            "relationship_tier": eff_tier,
         }
 
     # Add Case Nodes & Case Timeline Events
@@ -448,17 +523,19 @@ def generate_investigation_graph_and_timeline(
             }
         )
         nodes_map[f.id]["linked_fir_ids"].add(f.id)
-        if f.case_id and f.case_id in target_case_ids:
-            nodes_map[f.id]["linked_case_ids"].add(f.case_id)
+        linked_cases_for_fir = fir_to_cases.get(f.id, set()).intersection(target_case_ids)
+        for cid in linked_cases_for_fir:
+            nodes_map[f.id]["linked_case_ids"].add(cid)
             add_edge(
                 src=f.id,
-                tgt=f.case_id,
+                tgt=cid,
                 rel_type="FIR Opened into Investigation Case",
                 src_type="FIR",
                 tgt_type="Case",
                 source_doc_type="Statutory Legal Linkage",
                 source_id=f.id,
-                source_title=f"FIR Registration {f.fir_number or f.id}"
+                source_title=f"FIR Registration {f.fir_number or f.id}",
+                relationship_tier="Confirmed"
             )
 
         # Timeline Event: Incident Occurrence (Distinguished from filing date!)
@@ -645,23 +722,24 @@ def generate_investigation_graph_and_timeline(
                         source_excerpt=v.victim_statement or v.impact_assessment or ""
                     )
 
-                # Timeline Event: Victim Statement & Assessment
-                stmt_dt = v.created_at[:10] if v.created_at else "2026-11-20"
-                timeline_events.append({
-                    "id": f"evt_vs_{v.id}",
-                    "title": f"Victim Statement & Support: {p.full_name}",
-                    "category": "Victim Statement",
-                    "event_date": stmt_dt,
-                    "event_time": "11:30",
-                    "date_type": "Statement Recording Date",
-                    "description": f"Role: {v.incident_role}. Impact Assessment: {v.impact_assessment or 'Documented'}. Referrals: Legal={v.legal_assistance}, Medical={v.medical_assistance}.",
-                    "related_person_id": p.id,
-                    "related_case_id": v.case_id,
-                    "related_fir_id": v.fir_id,
-                    "source_record": f"Victim Support File {v.id}",
-                    "verification_status": "Verified",
-                    "is_date_conflict": False
-                })
+                # Timeline Event: Victim Statement & Assessment (real dates only)
+                stmt_dt = (v.follow_up_date or v.created_at or "")[:10]
+                if stmt_dt:
+                    timeline_events.append({
+                        "id": f"evt_vs_{v.id}",
+                        "title": f"Victim Statement & Support: {p.full_name}",
+                        "category": "Victim Statement",
+                        "event_date": stmt_dt,
+                        "event_time": "",
+                        "date_type": "Statement Recording Date",
+                        "description": f"Role: {v.incident_role}. Impact Assessment: {v.impact_assessment or 'Documented'}. Referrals: Legal={v.legal_assistance}, Medical={v.medical_assistance}.",
+                        "related_person_id": p.id,
+                        "related_case_id": v.case_id,
+                        "related_fir_id": v.fir_id,
+                        "source_record": f"Victim Support File {v.id}",
+                        "verification_status": "Verified",
+                        "is_date_conflict": False
+                    })
 
     # 5. Integrate Witness Records (Timeline, Versioning & Court Dates)
     for w in all_witnesses:
@@ -689,23 +767,24 @@ def generate_investigation_graph_and_timeline(
                         source_excerpt=w.statement_text or ""
                     )
 
-                # Timeline Event: Witness Statement
-                stmt_dt = w.statement_date or (w.created_at[:10] if w.created_at else "2026-11-20")
-                timeline_events.append({
-                    "id": f"evt_wit_{w.id}",
-                    "title": f"Witness Testimony Recorded: {p.full_name}",
-                    "category": "Witness Statement",
-                    "event_date": stmt_dt,
-                    "event_time": "14:00",
-                    "date_type": "Deposition Date",
-                    "description": f"Type: {w.witness_type}. Ref: {w.statement_reference or 'N/A'}. Recorded by: {w.recording_officer or 'IO'}. Testimony excerpt: {w.statement_text[:120] if w.statement_text else 'N/A'}...",
-                    "related_person_id": p.id,
-                    "related_case_id": w.case_id,
-                    "related_fir_id": w.fir_id,
-                    "source_record": f"Witness Record {w.id}",
-                    "verification_status": "Verified",
-                    "is_date_conflict": False
-                })
+                # Timeline Event: Witness Statement (real dates only)
+                stmt_dt = (w.statement_date or w.created_at or "")[:10]
+                if stmt_dt:
+                    timeline_events.append({
+                        "id": f"evt_wit_{w.id}",
+                        "title": f"Witness Testimony Recorded: {p.full_name}",
+                        "category": "Witness Statement",
+                        "event_date": stmt_dt,
+                        "event_time": "",
+                        "date_type": "Deposition Date",
+                        "description": f"Type: {w.witness_type}. Ref: {w.statement_reference or 'N/A'}. Recorded by: {w.recording_officer or 'IO'}. Testimony excerpt: {w.statement_text[:120] if w.statement_text else 'N/A'}...",
+                        "related_person_id": p.id,
+                        "related_case_id": w.case_id,
+                        "related_fir_id": w.fir_id,
+                        "source_record": f"Witness Record {w.id}",
+                        "verification_status": "Verified",
+                        "is_date_conflict": False
+                    })
 
                 # Timeline Event: Court Appearance (if scheduled)
                 if w.court_appearance_date:
@@ -812,11 +891,9 @@ def generate_investigation_graph_and_timeline(
                             verification_status="Candidate / Unreviewed"
                         )
 
-    # 7. Integrate Direct Person-to-Person Relationships
+    # 7. Integrate Direct Person-to-Person Relationships & Verified Intelligence Reports
     for r in all_rels:
         if r.a in nodes_map and r.b in nodes_map:
-            p_a = nodes_map[r.a]
-            p_b = nodes_map[r.b]
             add_edge(
                 src=r.a,
                 tgt=r.b,
@@ -827,8 +904,73 @@ def generate_investigation_graph_and_timeline(
                 source_id=r.id,
                 source_title="Police Intelligence Network",
                 source_excerpt=r.note or "Verified database association",
-                verification_status="Verified"
+                verification_status="Verified",
+                relationship_tier="Confirmed"
             )
+
+    for rep in all_reports:
+        in_scope = (
+            (rep.case_id and rep.case_id in target_case_ids)
+            or (rep.fir_id and rep.fir_id in target_fir_ids)
+            or (rep.person_id and rep.person_id in person_filter_ids)
+        )
+        if in_scope and rep.person_id and rep.person_id in all_persons:
+            p = all_persons[rep.person_id]
+            add_node(
+                node_id=p.id,
+                label=p.full_name,
+                node_type="Person",
+                category=p.classification or "Person of Interest",
+                details={"full_name": p.full_name, "classification": p.classification or "POI"}
+            )
+            rep_tier = "Confirmed" if rep.verification_status == "Verified" else "Alleged"
+            rep_vstat = "Verified" if rep.verification_status == "Verified" else "Candidate / Unreviewed"
+            if rep.case_id and rep.case_id in nodes_map:
+                nodes_map[p.id]["linked_case_ids"].add(rep.case_id)
+                add_edge(
+                    src=p.id,
+                    tgt=rep.case_id,
+                    rel_type=f"Intelligence Report ({rep.category or 'Field Intel'})",
+                    src_type="Person",
+                    tgt_type="Case",
+                    source_doc_type="Intelligence Report",
+                    source_id=rep.id,
+                    source_title=f"Report {rep.report_number}: {rep.title}",
+                    source_excerpt=(rep.description or "")[:180],
+                    verification_status=rep_vstat,
+                    relationship_tier=rep_tier
+                )
+            elif rep.fir_id and rep.fir_id in nodes_map:
+                add_edge(
+                    src=p.id,
+                    tgt=rep.fir_id,
+                    rel_type=f"Intelligence Report ({rep.category or 'Field Intel'})",
+                    src_type="Person",
+                    tgt_type="FIR",
+                    source_doc_type="Intelligence Report",
+                    source_id=rep.id,
+                    source_title=f"Report {rep.report_number}: {rep.title}",
+                    source_excerpt=(rep.description or "")[:180],
+                    verification_status=rep_vstat,
+                    relationship_tier=rep_tier
+                )
+            if rep.date_received or rep.created_at:
+                rep_dt = (rep.date_received or rep.created_at)[:10]
+                timeline_events.append({
+                    "id": f"evt_rep_{rep.id}",
+                    "title": f"Intelligence Report: {rep.title}",
+                    "category": "Intelligence Report",
+                    "event_date": rep_dt,
+                    "event_time": "",
+                    "date_type": "Report Date",
+                    "description": (rep.description or "")[:180],
+                    "related_person_id": p.id,
+                    "related_case_id": rep.case_id,
+                    "related_fir_id": rep.fir_id,
+                    "source_record": f"Intel Report {rep.report_number}",
+                    "verification_status": rep.verification_status or "Pending Verification",
+                    "is_date_conflict": False
+                })
 
     # 8. Cross-Case Analysis & Highlighting
     # Detect entities that appear across more than one selected case
@@ -844,14 +986,22 @@ def generate_investigation_graph_and_timeline(
                 "case_ids": list(node["linked_case_ids"])
             })
 
-    # Flag edges as cross-case if they connect nodes that bridge distinct cases
+    # Flag edges as cross-case ONLY if an endpoint bridges multiple cases or connects two distinct cases
     for edge in edges_list:
         src_node = nodes_map.get(edge["source"])
         tgt_node = nodes_map.get(edge["target"])
         if src_node and tgt_node:
-            common_cases = src_node["linked_case_ids"].intersection(tgt_node["linked_case_ids"])
-            if len(src_node["linked_case_ids"]) > 1 or len(tgt_node["linked_case_ids"]) > 1 or not common_cases:
+            combined_cases = src_node["linked_case_ids"] | tgt_node["linked_case_ids"]
+            common_cases = src_node["linked_case_ids"] & tgt_node["linked_case_ids"]
+            if len(combined_cases) > 1 and (len(src_node["linked_case_ids"]) > 1 or len(tgt_node["linked_case_ids"]) > 1 or not common_cases):
                 edge["is_cross_case"] = True
+
+    if start_date_filter or end_date_filter:
+        timeline_events = [
+            evt for evt in timeline_events
+            if (not start_date_filter or (evt.get("event_date") or "") >= start_date_filter)
+            and (not end_date_filter or (evt.get("event_date") or "") <= end_date_filter)
+        ]
 
     # 9. NetworkX Graph Analysis (Degree Centrality & Layout Metrics)
     G = nx.Graph()

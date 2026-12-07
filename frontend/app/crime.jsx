@@ -10,10 +10,16 @@ import {
     Link2, UserPlus, LogOut, Lock, User as UserIcon, Upload, FileSpreadsheet,
     ShieldCheck, UserCog, Ban, ListChecks, Map as MapIconLucide,
     Calendar, Clock, ZoomIn, ZoomOut, RotateCcw, Layers, Eye, EyeOff, KeyRound, Mail, Share2,
-    ExternalLink, Check, Info, SlidersHorizontal, LogIn, Landmark
+    ExternalLink, Check, Info, SlidersHorizontal, LogIn, Landmark, Zap, ChevronDown, Filter
 } from "lucide-react";
+import {
+    ResponsiveContainer, LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip,
+    PieChart, Pie, Cell, BarChart, Bar, Legend
+} from "recharts";
 import * as XLSX from "xlsx";
 import axios from "axios";
+import AuthScreen from "./auth/AuthScreen";
+import GISCrimeMapModule from "./gis/GISCrimeMapModule";
 
 const API_BASE = "/api";
 // ---------------------------------------------------------------------------
@@ -249,9 +255,9 @@ function statusLevel(status) {
     return "accent";
 }
 function Card({ children, className = "", style = {} }) { return <div className={`rounded-xl ${className}`} style={{ background: T.bg, border: `1px solid ${T.border}`, ...style }}>{children}</div>; }
-function Btn({ children, onClick, variant = "primary", icon: Icon, className = "", type = "button" }) {
+function Btn({ children, onClick, variant = "primary", icon: Icon, className = "", type = "button", disabled = false }) {
     const styles = { primary: { background: T.primary, color: "#fff", border: "none" }, ghost: { background: T.bg, color: T.inkSoft, border: `1px solid ${T.border}` }, danger: { background: "#FDECEC", color: T.danger, border: "none" } };
-    return <button type={type} onClick={onClick} className={`text-[12px] font-medium px-3 py-1.5 rounded-lg flex items-center gap-1.5 ${className}`} style={styles[variant]}>{Icon && <Icon size={13} />}{children}</button>;
+    return <button type={type} onClick={onClick} disabled={disabled} className={`text-[12px] font-medium px-3 py-1.5 rounded-lg flex items-center gap-1.5 disabled:opacity-60 ${className}`} style={styles[variant]}>{Icon && <Icon size={13} />}{children}</button>;
 }
 function Field({ label, children }) { return <label className="flex flex-col gap-1 text-[11.5px]" style={{ color: T.inkSoft }}>{label}{children}</label>; }
 const inputStyle = { background: T.bg2, border: `1px solid ${T.border}`, color: T.ink, borderRadius: 8, padding: "7px 10px", fontSize: 12.5, outline: "none" };
@@ -306,7 +312,7 @@ function PersonPicker({ persons, value, onChange, roleHint, placeholder = "Searc
 // ---------------------------------------------------------------------------
 // REGION PICKER — free-text, pan-India, dedup against the shared region list
 // ---------------------------------------------------------------------------
-function RegionPicker({ regions, value, onChange, placeholder = "Type any locality, city, district or state…", inputClassName }) {
+function RegionPicker({ id, regions, value, onChange, placeholder = "Type any locality, city, district or state…", inputClassName }) {
     const [open, setOpen] = useState(false);
     const matches = (value && value.length > 0
         ? regions.filter(r => r.toLowerCase().includes(value.toLowerCase()) && r.toLowerCase() !== value.toLowerCase())
@@ -315,14 +321,18 @@ function RegionPicker({ regions, value, onChange, placeholder = "Type any locali
     return (
         <div className="relative w-full">
             <input
+                id={id}
                 value={value}
                 onChange={(e) => { onChange(e.target.value); setOpen(true); }}
                 onFocus={() => setOpen(true)}
-                onBlur={() => setTimeout(() => setOpen(false), 150)}
+                onBlur={() => setTimeout(() => setOpen(false), 200)}
                 placeholder={placeholder}
                 className={inputClassName || "w-full text-xs rounded-lg border border-slate-200 py-2 px-3 outline-none"}
                 style={!inputClassName ? { ...inputStyle, width: "100%" } : undefined}
             />
+            <div className="absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none text-slate-400">
+                <ChevronDown size={14} />
+            </div>
             {open && matches.length > 0 && (
                 <div className="absolute z-30 mt-1 w-full rounded-xl shadow-xl overflow-hidden max-h-52 overflow-y-auto bg-white border border-slate-200">
                     {matches.map(r => (
@@ -338,7 +348,7 @@ function RegionPicker({ regions, value, onChange, placeholder = "Type any locali
                     ))}
                 </div>
             )}
-            {value && !regions.some(r => r.toLowerCase() === value.toLowerCase()) && (
+            {!inputClassName && value && !regions.some(r => r.toLowerCase() === value.toLowerCase()) && (
                 <div className="text-[10px] mt-0.5 text-blue-500 font-medium">New jurisdiction — will be mapped to platform registry.</div>
             )}
         </div>
@@ -419,7 +429,12 @@ function useAppData() {
         });
         await addAudit(`Custom dataset uploaded: ${field}`, `${records.length} record(s) imported`);
     }
-    return { data, loading, persist, addAudit, resolvePerson, resolveRegion, loadSample, clearAll, loadFromUpload };
+    async function reload() {
+        const d = await loadAll();
+        setData(d);
+        return d;
+    }
+    return { data, loading, persist, addAudit, resolvePerson, resolveRegion, loadSample, clearAll, loadFromUpload, reload };
 }
 
 // ---------------------------------------------------------------------------
@@ -735,1105 +750,6 @@ function DatasetUploadModal({ app, toast, onClose }) {
                     </div>
                 </div>
             </div>
-        </div>
-    );
-}
-
-// ---------------------------------------------------------------------------
-// PRODUCTION AUTHENTICATION — Argon2id, RBAC & Google OAuth 2.0 Integration
-// ---------------------------------------------------------------------------
-function AuthScreen({ app, onLogin, toast, existingSession, onContinueToDashboard, onLogout }) {
-    const getInitialMode = () => {
-        if (typeof window !== "undefined") {
-            const p = window.location.pathname.toLowerCase();
-            if (p.includes("signup")) return "signup";
-        }
-        return "login";
-    };
-    const [mode, setMode] = useState(getInitialMode);
-    const { data, resolveRegion } = app;
-
-    // Synchronize mode when browser back/forward buttons are clicked
-    useEffect(() => {
-        const onPopState = () => {
-            const p = window.location.pathname.toLowerCase();
-            if (p.includes("signup")) setMode("signup");
-            else if (p.includes("login")) setMode("login");
-        };
-        window.addEventListener("popstate", onPopState);
-        return () => window.removeEventListener("popstate", onPopState);
-    }, []);
-
-    const switchMode = (newMode) => {
-        setMode(newMode);
-        setError("");
-        setSuccessMsg("");
-        if (typeof window !== "undefined") {
-            const target = newMode === "signup" ? "/signup" : "/login";
-            if (window.location.pathname.toLowerCase() !== target) {
-                window.history.pushState(null, "", target);
-            }
-        }
-    };
-
-    // Login Form State
-    const [loginIdent, setLoginIdent] = useState("");
-    const [loginPass, setLoginPass] = useState("");
-    const [rememberMe, setRememberMe] = useState(false);
-    const [showLoginPass, setShowLoginPass] = useState(false);
-
-    // Signup Form State
-    const [signupFullName, setSignupFullName] = useState("");
-    const [signupBadge, setSignupBadge] = useState("");
-    const [signupEmail, setSignupEmail] = useState("");
-    const [signupStation, setSignupStation] = useState("");
-    const [signupUser, setSignupUser] = useState("");
-    const [signupPass, setSignupPass] = useState("");
-    const [signupConfirm, setSignupConfirm] = useState("");
-    const [showSignupPass, setShowSignupPass] = useState(false);
-    const [showSignupConfirm, setShowSignupConfirm] = useState(false);
-
-    // Status State
-    const [loading, setLoading] = useState(false);
-    const [error, setError] = useState("");
-    const [successMsg, setSuccessMsg] = useState("");
-
-    // Forgot Password Modal State
-    const [showForgotModal, setShowForgotModal] = useState(false);
-    const [forgotStep, setForgotStep] = useState(1); // 1: request, 2: reset
-    const [forgotIdent, setForgotIdent] = useState("");
-    const [resetToken, setResetToken] = useState("");
-    const [resetNewPass, setResetNewPass] = useState("");
-    const [resetConfirmPass, setResetConfirmPass] = useState("");
-    const [forgotError, setForgotError] = useState("");
-    const [forgotSuccess, setForgotSuccess] = useState("");
-
-    // Google Configuration Modal State
-    const [showGoogleModal, setShowGoogleModal] = useState(false);
-
-    // Live Password Strength & Checklist Computation
-    const evalChecks = (p, u, em, c) => {
-        const pStr = p || "";
-        const uStr = (u || "").trim().toLowerCase();
-        const emPrefix = (em.split("@")[0] || "").trim().toLowerCase();
-
-        const lenOk = pStr.length >= 12 && pStr.length <= 128;
-        const upperOk = /[A-Z]/.test(pStr);
-        const lowerOk = /[a-z]/.test(pStr);
-        const numOk = /[0-9]/.test(pStr);
-        const specOk = /[!@#$%^&*(),.?":{}|<>_\-+=\[\]\/;~`']/.test(pStr);
-        const notUser = uStr.length < 3 || !pStr.toLowerCase().includes(uStr);
-        const notEm = emPrefix.length < 3 || !pStr.toLowerCase().includes(emPrefix);
-        const commonPass = ["password123!", "admin123456!", "police12345!", "qwertyuiop123!"].includes(pStr.toLowerCase());
-        const matchOk = pStr.length > 0 && pStr === c;
-
-        const count = [lenOk, upperOk, lowerOk, numOk, specOk, notUser, notEm, !commonPass].filter(Boolean).length;
-        let score = 1, label = "Weak", color = "#E53E3E";
-        if (count <= 4 || !lenOk) { score = 1; label = "Weak"; color = "#E53E3E"; }
-        else if (count <= 6) { score = 2; label = "Fair"; color = "#DD6B20"; }
-        else if (count < 8) { score = 3; label = "Strong"; color = "#3182CE"; }
-        else { score = 4; label = "Very Strong"; color = "#38A169"; }
-
-        const allReqsMet = lenOk && upperOk && lowerOk && numOk && specOk && notUser && notEm && !commonPass && matchOk;
-
-        return {
-            lenOk, upperOk, lowerOk, numOk, specOk, notUser, notEm, notCommon: !commonPass, matchOk,
-            score, label, color, allReqsMet
-        };
-    };
-
-    const signupChecks = evalChecks(signupPass, signupUser, signupEmail, signupConfirm);
-
-    // Quick Fill Helpers for Testing and Development
-    const fillDemoAdmin = () => {
-        setLoginIdent("LINA");
-        setLoginPass("Admin@12345678");
-        setError("");
-    };
-
-    const fillDemoOfficer = () => {
-        setLoginIdent("officer_sharma");
-        setLoginPass("Officer@12345678");
-        setError("");
-    };
-
-    const suggestStrongPass = () => {
-        const strong = "PoliceVault@2026!";
-        setSignupPass(strong);
-        setSignupConfirm(strong);
-        setError("");
-    };
-
-    const fillDemoSignup = () => {
-        const rnd = Math.floor(1000 + Math.random() * 9000);
-        setSignupFullName("Sub-Inspector Rajesh Kumar");
-        setSignupBadge(`KA-POL-${rnd}`);
-        setSignupEmail(`rajesh.${rnd}@police.state.gov.in`);
-        setSignupStation("State Police HQ");
-        setSignupUser(`officer_rajesh_${rnd}`);
-        suggestStrongPass();
-    };
-
-    // Login Handler
-    const handleLogin = async (e) => {
-        e && e.preventDefault();
-        setError("");
-        setSuccessMsg("");
-        if (!loginIdent.trim() || !loginPass) {
-            setError("Username or email and password are required.");
-            return;
-        }
-
-        setLoading(true);
-        try {
-            const resp = await fetch("/api/auth/login", {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({
-                    username_or_email: loginIdent.trim(),
-                    password: loginPass,
-                    remember_me: rememberMe
-                })
-            });
-            const data = await resp.json();
-            if (!resp.ok) {
-                setError(data.detail || "Authentication failed.");
-                setLoading(false);
-                return;
-            }
-
-            // Store session token
-            if (data.session_token) {
-                localStorage.setItem("crimeverse_token", data.session_token);
-            }
-
-            toast && toast(`Welcome back, ${data.user.full_name || data.user.username}`);
-            if (typeof window !== "undefined") {
-                window.history.replaceState(null, "", "/");
-            }
-            onLogin({
-                user_id: data.user.id,
-                person_id: data.user.id,
-                full_name: data.user.full_name || data.user.username,
-                badge_number: data.user.badge_number || "",
-                station: data.user.station || "State Police HQ",
-                username: data.user.username,
-                role: data.user.role || ROLES.OFFICER,
-                email: data.user.email
-            });
-        } catch (err) {
-            setError("Network connection to authentication server failed. Please check backend status.");
-        } finally {
-            setLoading(false);
-        }
-    };
-
-    // Signup Handler
-    const handleSignup = async (e) => {
-        e && e.preventDefault();
-        setError("");
-        setSuccessMsg("");
-
-        if (!signupFullName.trim()) { setError("Full name is required."); return; }
-        if (!signupEmail.trim() || !signupEmail.includes("@")) { setError("Official police email address is required (e.g. officer@police.gov.in)."); return; }
-        if (!signupUser.trim() || signupUser.trim().length < 4) { setError("Username must be between 4 and 30 characters."); return; }
-        if (!signupPass) { setError("Password is required."); return; }
-        if (signupPass.length < 12) { setError("Password must be at least 12 characters long."); return; }
-        if (!signupChecks.upperOk) { setError("Password must contain at least one uppercase letter (A-Z)."); return; }
-        if (!signupChecks.lowerOk) { setError("Password must contain at least one lowercase letter (a-z)."); return; }
-        if (!signupChecks.numOk) { setError("Password must contain at least one number (0-9)."); return; }
-        if (!signupChecks.specOk) { setError("Password must contain at least one special character (!@#$%^&*)."); return; }
-        if (!signupChecks.notUser || !signupChecks.notEm) { setError("Password must not contain your username or email prefix."); return; }
-        if (!signupChecks.matchOk) { setError("Passwords do not match."); return; }
-
-        setLoading(true);
-        try {
-            const region = await resolveRegion(signupStation);
-            const resp = await fetch("/api/auth/register", {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({
-                    full_name: signupFullName.trim(),
-                    badge_number: signupBadge.trim() || null,
-                    email: signupEmail.trim().toLowerCase(),
-                    station: region || signupStation || "State Police HQ",
-                    username: signupUser.trim().toLowerCase(),
-                    password: signupPass,
-                    confirm_password: signupConfirm
-                })
-            });
-            const data = await resp.json();
-            if (!resp.ok) {
-                setError(data.detail || "Officer account registration failed.");
-                setLoading(false);
-                return;
-            }
-
-            if (data.session_token) {
-                localStorage.setItem("crimeverse_token", data.session_token);
-            }
-
-            toast && toast(`Officer account registered: Welcome, ${data.user.full_name}`);
-            if (typeof window !== "undefined") {
-                window.history.replaceState(null, "", "/");
-            }
-            onLogin({
-                user_id: data.user.id,
-                person_id: data.user.id,
-                full_name: data.user.full_name,
-                badge_number: data.user.badge_number || "",
-                station: data.user.station,
-                username: data.user.username,
-                role: data.user.role || ROLES.OFFICER,
-                email: data.user.email
-            });
-        } catch (err) {
-            setError("Registration failed due to network or server error.");
-        } finally {
-            setLoading(false);
-        }
-    };
-
-    // Google OAuth Handler
-    const handleGoogleAuth = async () => {
-        setError("");
-        try {
-            const resp = await fetch("/api/auth/google");
-            const data = await resp.json();
-            if (data.status === "unconfigured") {
-                setShowGoogleModal(true);
-            } else if (data.auth_url) {
-                window.location.href = data.auth_url;
-            }
-        } catch (err) {
-            setError("Failed to initialize Google Authentication.");
-        }
-    };
-
-    // Forgot Password Request Handler
-    const handleForgotRequest = async () => {
-        setForgotError("");
-        setForgotSuccess("");
-        if (!forgotIdent.trim()) {
-            setForgotError("Please enter your registered username or email.");
-            return;
-        }
-        try {
-            const resp = await fetch("/api/auth/forgot-password", {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ email_or_username: forgotIdent.trim() })
-            });
-            const data = await resp.json();
-            setForgotSuccess(data.message);
-            if (data.dev_reset_token) {
-                setResetToken(data.dev_reset_token);
-                setForgotSuccess("Reset token generated! Proceeding to Step 2 to set your new password.");
-                setTimeout(() => setForgotStep(2), 1500);
-            } else {
-                setForgotStep(2);
-            }
-        } catch (e) {
-            setForgotError("Failed to initiate password reset.");
-        }
-    };
-
-    // Password Reset Submission Handler
-    const handleResetSubmit = async () => {
-        setForgotError("");
-        if (!resetToken.trim()) {
-            setForgotError("Reset token is required.");
-            return;
-        }
-        if (resetNewPass !== resetConfirmPass) {
-            setForgotError("Passwords do not match.");
-            return;
-        }
-        try {
-            const resp = await fetch("/api/auth/reset-password", {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({
-                    token: resetToken.trim(),
-                    new_password: resetNewPass,
-                    confirm_password: resetConfirmPass
-                })
-            });
-            const data = await resp.json();
-            if (!resp.ok) {
-                setForgotError(data.detail || "Password reset failed.");
-                return;
-            }
-            toast && toast("Password reset successful! Please log in with your new password.");
-            setShowForgotModal(false);
-            setMode("login");
-            setForgotStep(1);
-            setForgotIdent("");
-            setResetToken("");
-            setResetNewPass("");
-            setResetConfirmPass("");
-        } catch (e) {
-            setForgotError("Failed to reset password.");
-        }
-    };
-
-    return (
-        <div className="w-full min-h-screen bg-[#071329] text-slate-100 flex items-center justify-center py-6 px-3 sm:px-6 lg:px-8 relative overflow-x-hidden font-sans" style={{ fontFamily: "'Inter', system-ui, sans-serif" }}>
-            {/* Ambient Background Effects */}
-            <div className="absolute inset-0 pointer-events-none overflow-hidden">
-                <div className="absolute -top-32 -left-32 w-96 h-96 rounded-full bg-sky-500/15 blur-[120px]" />
-                <div className="absolute -bottom-32 -right-32 w-96 h-96 rounded-full bg-blue-600/15 blur-[120px]" />
-                <div className="absolute inset-0 opacity-[0.03]" style={{ backgroundImage: "radial-gradient(#38bdf8 1px, transparent 1px)", backgroundSize: "32px 32px" }} />
-            </div>
-
-            <div className="w-full max-w-[1380px] flex flex-col lg:flex-row items-stretch justify-between gap-6 lg:gap-8 z-10 my-auto">
-                
-                {/* ========================================================================= */}
-                {/* LEFT BRANDING PANEL (~35% width)                                          */}
-                {/* ========================================================================= */}
-                <div className="w-full lg:w-[35%] xl:w-[36%] flex flex-col justify-between py-2 sm:py-4 px-2 sm:px-3">
-                    <div>
-                        {/* Police Shield Crest & Platform Header */}
-                        <div className="flex items-center gap-3.5 mb-8">
-                            <div className="w-13 h-13 rounded-2xl flex items-center justify-center p-0.5 shadow-[0_0_20px_rgba(14,165,233,0.35)] shrink-0">
-                                <svg className="w-12 h-12" viewBox="0 0 100 115" fill="none">
-                                    <defs>
-                                        <linearGradient id="shieldGrad" x1="0%" y1="0%" x2="100%" y2="100%">
-                                            <stop offset="0%" stopColor="#1e3a8a" />
-                                            <stop offset="50%" stopColor="#0f172a" />
-                                            <stop offset="100%" stopColor="#1e40af" />
-                                        </linearGradient>
-                                        <linearGradient id="borderGrad" x1="0%" y1="0%" x2="100%" y2="100%">
-                                            <stop offset="0%" stopColor="#60a5fa" />
-                                            <stop offset="50%" stopColor="#38bdf8" />
-                                            <stop offset="100%" stopColor="#93c5fd" />
-                                        </linearGradient>
-                                    </defs>
-                                    <path d="M50 5 L88 22 C88 65 72 98 50 110 C28 98 12 65 12 22 Z" fill="url(#shieldGrad)" stroke="url(#borderGrad)" strokeWidth="3" />
-                                    <path d="M50 12 L82 26 C82 62 68 91 50 102 C32 91 18 62 18 26 Z" fill="none" stroke="#38bdf8" strokeWidth="1" strokeDasharray="3 2" opacity="0.6" />
-                                    <circle cx="50" cy="50" r="18" fill="#1e3a8a" stroke="#60a5fa" strokeWidth="1.5" />
-                                    <polygon points="50,37 54,46 64,46 56,52 59,62 50,56 41,62 44,52 36,46 46,46" fill="#f8fafc" />
-                                    <path d="M30 68 C35 78 65 78 70 68" stroke="#38bdf8" strokeWidth="2" strokeLinecap="round" fill="none" />
-                                    <path d="M26 50 C26 70 38 85 50 90 C62 85 74 70 74 50" stroke="#60a5fa" strokeWidth="1.5" strokeLinecap="round" fill="none" opacity="0.8" />
-                                </svg>
-                            </div>
-                            <div>
-                                <div className="text-2xl font-black tracking-tight flex items-center gap-1.5 text-white">
-                                    <span>CrimeVerse</span>
-                                    <span className="text-sky-400 font-extrabold">AI</span>
-                                </div>
-                                <div className="text-[12px] font-medium tracking-wide text-slate-300">
-                                    State Police Intelligence Platform
-                                </div>
-                            </div>
-                        </div>
-
-                        {/* Main Headline */}
-                        <div className="mb-4">
-                            <h1 className="text-3xl sm:text-4xl font-extrabold tracking-tight text-white leading-tight">
-                                Smarter Investigation.
-                            </h1>
-                            <h2 className="text-3xl sm:text-4xl font-extrabold tracking-tight text-[#00D2FF] leading-tight">
-                                Safer Society.
-                            </h2>
-                        </div>
-
-                        {/* Supporting Text */}
-                        <p className="text-[13px] text-slate-300/90 leading-relaxed max-w-sm mb-7">
-                            AI-powered intelligence, real-time analytics and connected insights for a safer tomorrow.
-                        </p>
-
-                        {/* 4 Feature Highlights */}
-                        <div className="flex flex-col gap-3.5 mb-6">
-                            <div className="flex items-center gap-3">
-                                <div className="w-8 h-8 rounded-lg bg-blue-900/60 border border-sky-400/40 flex items-center justify-center text-sky-400 shadow-[0_0_12px_rgba(56,189,248,0.25)] shrink-0">
-                                    <Mail size={16} />
-                                </div>
-                                <span className="text-[13px] font-medium text-slate-200">Advanced Crime Analytics</span>
-                            </div>
-                            <div className="flex items-center gap-3">
-                                <div className="w-8 h-8 rounded-lg bg-blue-900/60 border border-sky-400/40 flex items-center justify-center text-sky-400 shadow-[0_0_12px_rgba(56,189,248,0.25)] shrink-0">
-                                    <Lock size={16} />
-                                </div>
-                                <span className="text-[13px] font-medium text-slate-200">Intelligent Relationship Mapping</span>
-                            </div>
-                            <div className="flex items-center gap-3">
-                                <div className="w-8 h-8 rounded-lg bg-blue-900/60 border border-sky-400/40 flex items-center justify-center text-sky-400 shadow-[0_0_12px_rgba(56,189,248,0.25)] shrink-0">
-                                    <Shield size={16} />
-                                </div>
-                                <span className="text-[13px] font-medium text-slate-200">Real-time Fraud Detection</span>
-                            </div>
-                            <div className="flex items-center gap-3">
-                                <div className="w-8 h-8 rounded-lg bg-blue-900/60 border border-sky-400/40 flex items-center justify-center text-sky-400 shadow-[0_0_12px_rgba(56,189,248,0.25)] shrink-0">
-                                    <Database size={16} />
-                                </div>
-                                <span className="text-[13px] font-medium text-slate-200">Secure Evidence Management</span>
-                            </div>
-                        </div>
-                    </div>
-
-                    {/* Bottom Left Artwork: Digital India Map + Night City Skyline + Police Officer Silhouette */}
-                    <div className="relative mt-auto pt-4 min-h-[200px] overflow-hidden rounded-2xl flex items-end">
-                        <svg className="w-full h-48 select-none" viewBox="0 0 440 220" fill="none">
-                            <defs>
-                                <radialGradient id="mapGlow" cx="65%" cy="50%" r="50%">
-                                    <stop offset="0%" stopColor="#00D2FF" stopOpacity="0.25" />
-                                    <stop offset="100%" stopColor="#00D2FF" stopOpacity="0" />
-                                </radialGradient>
-                                <linearGradient id="cityGrad" x1="0%" y1="0%" x2="0%" y2="100%">
-                                    <stop offset="0%" stopColor="#0f294d" />
-                                    <stop offset="100%" stopColor="#051021" />
-                                </linearGradient>
-                                <linearGradient id="copGrad" x1="0%" y1="0%" x2="0%" y2="100%">
-                                    <stop offset="0%" stopColor="#1e3a5f" />
-                                    <stop offset="50%" stopColor="#152844" />
-                                    <stop offset="100%" stopColor="#0d1b30" />
-                                </linearGradient>
-                            </defs>
-
-                            {/* City Skyline Silhouettes */}
-                            <g opacity="0.65">
-                                <rect x="20" y="90" width="22" height="130" fill="url(#cityGrad)" />
-                                <rect x="46" y="70" width="28" height="150" fill="url(#cityGrad)" />
-                                <rect x="78" y="100" width="24" height="120" fill="url(#cityGrad)" />
-                                <rect x="106" y="55" width="34" height="165" fill="url(#cityGrad)" />
-                                <polygon points="123,38 120,55 126,55" fill="#38bdf8" opacity="0.8" />
-                                <rect x="144" y="85" width="30" height="135" fill="url(#cityGrad)" />
-                                <rect x="178" y="65" width="36" height="155" fill="url(#cityGrad)" />
-                                <rect x="218" y="110" width="26" height="110" fill="url(#cityGrad)" />
-                                <rect x="248" y="75" width="32" height="145" fill="url(#cityGrad)" />
-                                <rect x="284" y="95" width="28" height="125" fill="url(#cityGrad)" />
-                                <rect x="316" y="60" width="36" height="160" fill="url(#cityGrad)" />
-                                <polygon points="334,42 331,60 337,60" fill="#38bdf8" opacity="0.8" />
-                                <rect x="356" y="80" width="30" height="140" fill="url(#cityGrad)" />
-                                <rect x="390" y="105" width="38" height="115" fill="url(#cityGrad)" />
-
-                                {/* Window Lights in Buildings */}
-                                <g fill="#38bdf8" opacity="0.6">
-                                    <rect x="52" y="80" width="3" height="3" />
-                                    <rect x="60" y="80" width="3" height="3" fill="#fff" />
-                                    <rect x="52" y="92" width="3" height="3" />
-                                    <rect x="112" y="70" width="3" height="3" fill="#fff" />
-                                    <rect x="120" y="70" width="3" height="3" />
-                                    <rect x="128" y="70" width="3" height="3" fill="#fff" />
-                                    <rect x="112" y="85" width="3" height="3" />
-                                    <rect x="128" y="85" width="3" height="3" />
-                                    <rect x="184" y="78" width="4" height="4" fill="#fff" />
-                                    <rect x="194" y="78" width="4" height="4" />
-                                    <rect x="254" y="90" width="3" height="3" fill="#fff" />
-                                    <rect x="264" y="90" width="3" height="3" />
-                                    <rect x="322" y="75" width="3" height="3" fill="#fff" />
-                                    <rect x="330" y="75" width="3" height="3" />
-                                    <rect x="338" y="75" width="3" height="3" fill="#fff" />
-                                    <rect x="322" y="90" width="3" height="3" />
-                                    <rect x="338" y="90" width="3" height="3" />
-                                </g>
-                            </g>
-
-                            {/* Digital India Mesh Network Illustration */}
-                            <circle cx="310" cy="110" r="85" fill="url(#mapGlow)" />
-                            <g stroke="#00D2FF" strokeWidth="1.2" opacity="0.75" strokeLinecap="round">
-                                {/* Interconnected network mesh representing India */}
-                                <line x1="300" y1="25" x2="280" y2="60" />
-                                <line x1="300" y1="25" x2="320" y2="55" />
-                                <line x1="280" y1="60" x2="250" y2="85" />
-                                <line x1="280" y1="60" x2="305" y2="80" />
-                                <line x1="320" y1="55" x2="305" y2="80" />
-                                <line x1="320" y1="55" x2="350" y2="70" />
-                                <line x1="350" y1="70" x2="390" y2="75" />
-                                <line x1="350" y1="70" x2="340" y2="105" />
-                                <line x1="390" y1="75" x2="370" y2="100" />
-                                <line x1="250" y1="85" x2="240" y2="120" />
-                                <line x1="250" y1="85" x2="280" y2="115" />
-                                <line x1="240" y1="120" x2="265" y2="145" />
-                                <line x1="280" y1="115" x2="265" y2="145" />
-                                <line x1="280" y1="115" x2="315" y2="125" />
-                                <line x1="305" y1="80" x2="280" y2="115" />
-                                <line x1="305" y1="80" x2="340" y2="105" />
-                                <line x1="340" y1="105" x2="370" y2="100" />
-                                <line x1="340" y1="105" x2="330" y2="140" />
-                                <line x1="315" y1="125" x2="330" y2="140" />
-                                <line x1="265" y1="145" x2="285" y2="175" />
-                                <line x1="285" y1="175" x2="310" y2="170" />
-                                <line x1="315" y1="125" x2="310" y2="170" />
-                                <line x1="330" y1="140" x2="310" y2="170" />
-                                <line x1="285" y1="175" x2="295" y2="205" />
-                                <line x1="310" y1="170" x2="295" y2="205" />
-                            </g>
-
-                            {/* Glowing Network Nodes (Dots) */}
-                            <g fill="#00D2FF">
-                                <circle cx="300" cy="25" r="3" />
-                                <circle cx="280" cy="60" r="2.5" />
-                                <circle cx="320" cy="55" r="2.5" />
-                                <circle cx="250" cy="85" r="3" />
-                                <circle cx="305" cy="80" r="3.5" />
-                                <circle cx="350" cy="70" r="2.5" />
-                                <circle cx="390" cy="75" r="3" />
-                                <circle cx="240" cy="120" r="3.5" />
-                                <circle cx="280" cy="115" r="3" />
-                                <circle cx="340" cy="105" r="3" />
-                                <circle cx="370" cy="100" r="2.5" />
-                                <circle cx="265" cy="145" r="3" />
-                                <circle cx="315" cy="125" r="3.5" />
-                                <circle cx="330" cy="140" r="3" />
-                                <circle cx="285" cy="175" r="3" />
-                                <circle cx="310" cy="170" r="3.5" />
-                                <circle cx="295" cy="205" r="3" />
-                            </g>
-
-                            {/* Police Officer Silhouette (Viewed from Behind) */}
-                            <g>
-                                {/* Uniform Body */}
-                                <path d="M10 220 C10 180 30 155 58 148 C68 146 84 146 94 148 C122 155 142 180 142 220 Z" fill="url(#copGrad)" stroke="#2563eb" strokeWidth="1" />
-                                {/* Collar & Shoulders */}
-                                <path d="M56 150 C65 144 87 144 96 150 C96 156 56 156 56 150 Z" fill="#1e293b" />
-                                <path d="M40 162 L52 153" stroke="#60a5fa" strokeWidth="1.5" />
-                                <path d="M112 162 L100 153" stroke="#60a5fa" strokeWidth="1.5" />
-                                {/* Bold White "POLICE" Across Back */}
-                                <text x="76" y="186" fill="#ffffff" fontSize="13" fontWeight="900" letterSpacing="3.5" textAnchor="middle" opacity="0.95">POLICE</text>
-                                {/* Neck */}
-                                <rect x="68" y="132" width="16" height="16" rx="3" fill="#1e293b" />
-                                {/* Peaked Police Service Cap */}
-                                <ellipse cx="76" cy="130" rx="19" ry="8" fill="#0f172a" stroke="#334155" strokeWidth="0.8" />
-                                <path d="M57 127 C57 114 62 106 76 106 C90 106 95 114 95 127 Z" fill="#1e293b" stroke="#3b82f6" strokeWidth="1" />
-                                <rect x="60" y="125" width="32" height="4" fill="#000000" />
-                                <path d="M54 128 C64 135 88 135 98 128 C92 138 60 138 54 128 Z" fill="#090d16" />
-                            </g>
-                        </svg>
-                    </div>
-                </div>
-
-                {/* ========================================================================= */}
-                {/* RIGHT AUTHENTICATION CARD (~65% width)                                    */}
-                {/* ========================================================================= */}
-                <div className="w-full lg:w-[65%] xl:w-[64%] bg-white rounded-[32px] shadow-[0_25px_70px_rgba(0,0,0,0.45)] border border-slate-100 p-6 sm:p-7 xl:p-9 flex flex-col justify-between text-slate-900">
-                    
-                    {/* Active Session Notice Banner (if visiting while authenticated) */}
-                    {existingSession && (
-                        <div className="mb-4 p-3 rounded-xl border flex flex-col sm:flex-row items-center justify-between gap-2.5 bg-slate-50 border-slate-200">
-                            <div className="text-[12px] text-slate-800">
-                                Logged in as: <strong>{existingSession.full_name}</strong> ({existingSession.role})
-                            </div>
-                            <div className="flex items-center gap-2">
-                                <button type="button" onClick={onContinueToDashboard} className="py-1 px-3 rounded-lg text-[11px] font-semibold text-white bg-blue-600 hover:bg-blue-700 cursor-pointer">Continue to Dashboard</button>
-                                <button type="button" onClick={onLogout} className="py-1 px-3 rounded-lg text-[11px] font-medium border border-slate-200 text-slate-600 hover:bg-slate-100 cursor-pointer">Log Out</button>
-                            </div>
-                        </div>
-                    )}
-
-                    {/* Main Two-Column Layout Inside Card */}
-                    <div className="flex flex-col lg:flex-row items-start justify-between gap-6 xl:gap-8 flex-1">
-                        
-                        {/* ------------------------------------------------------------- */}
-                        {/* COLUMN 1: WELCOME BACK (LOGIN)                                 */}
-                        {/* ------------------------------------------------------------- */}
-                        <div className={`w-full lg:w-[48%] flex flex-col ${mode === "signup" ? "hidden lg:flex" : "flex"}`}>
-                            {/* Blue Shield Icon Badge */}
-                            <div className="w-13 h-13 rounded-2xl bg-blue-50 border border-blue-200/80 flex items-center justify-center text-blue-600 shadow-xs mx-auto mb-3.5">
-                                <Shield size={26} className="fill-blue-600 text-blue-600" />
-                            </div>
-                            <h2 className="text-2xl font-bold text-slate-900 text-center tracking-tight">Welcome Back</h2>
-                            <p className="text-[12px] text-slate-500 text-center mt-1 mb-4">Sign in to continue to CrimeVerse AI</p>
-
-                            {/* Mode Switcher Toggle Pill */}
-                            <div className="bg-slate-100/90 p-1 rounded-xl flex items-center max-w-[210px] mx-auto mb-4 border border-slate-200/60 w-full">
-                                <button
-                                    type="button"
-                                    onClick={() => switchMode("login")}
-                                    className={`flex-1 py-1.5 text-[11.5px] font-bold rounded-lg transition-all cursor-pointer ${mode === "login" ? "bg-blue-600 text-white shadow-xs" : "text-slate-600 hover:text-slate-900"}`}
-                                >
-                                    Login
-                                </button>
-                                <button
-                                    type="button"
-                                    onClick={() => switchMode("signup")}
-                                    className={`flex-1 py-1.5 text-[11.5px] font-bold rounded-lg transition-all cursor-pointer ${mode === "signup" ? "bg-blue-600 text-white shadow-xs" : "text-slate-600 hover:text-slate-900"}`}
-                                >
-                                    Sign Up
-                                </button>
-                            </div>
-
-                            {/* Error / Success Banners */}
-                            {error && mode === "login" && (
-                                <div className="mb-3 px-3 py-2 rounded-xl text-[11.5px] flex items-center gap-2 border bg-red-50 border-red-200 text-red-700">
-                                    <AlertTriangle size={14} className="shrink-0" />
-                                    <span>{error}</span>
-                                </div>
-                            )}
-                            {successMsg && mode === "login" && (
-                                <div className="mb-3 px-3 py-2 rounded-xl text-[11.5px] flex items-center gap-2 border bg-emerald-50 border-emerald-200 text-emerald-700">
-                                    <CheckCircle2 size={14} className="shrink-0" />
-                                    <span>{successMsg}</span>
-                                </div>
-                            )}
-
-                            {/* Login Form */}
-                            <form onSubmit={handleLogin} className="flex flex-col gap-3">
-                                {/* Input 1: Username / Email */}
-                                <div className="relative">
-                                    <Mail size={16} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
-                                    <input
-                                        type="text"
-                                        placeholder="Username or Email Address"
-                                        value={loginIdent}
-                                        onChange={e => setLoginIdent(e.target.value)}
-                                        disabled={loading}
-                                        className="w-full pl-10 pr-3.5 py-2.5 text-xs rounded-xl border border-slate-200 bg-slate-50/50 focus:bg-white focus:border-blue-500 focus:ring-2 focus:ring-blue-100 outline-none transition-all text-slate-800 placeholder-slate-400"
-                                        autoFocus={mode === "login"}
-                                    />
-                                </div>
-
-                                {/* Input 2: Password */}
-                                <div className="relative">
-                                    <Lock size={16} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
-                                    <input
-                                        type={showLoginPass ? "text" : "password"}
-                                        placeholder="Password"
-                                        value={loginPass}
-                                        onChange={e => setLoginPass(e.target.value)}
-                                        disabled={loading}
-                                        className="w-full pl-10 pr-10 py-2.5 text-xs rounded-xl border border-slate-200 bg-slate-50/50 focus:bg-white focus:border-blue-500 focus:ring-2 focus:ring-blue-100 outline-none transition-all text-slate-800 placeholder-slate-400"
-                                    />
-                                    <button
-                                        type="button"
-                                        onClick={() => setShowLoginPass(!showLoginPass)}
-                                        className="absolute right-3 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-600 cursor-pointer"
-                                    >
-                                        {showLoginPass ? <EyeOff size={15} /> : <Eye size={15} />}
-                                    </button>
-                                </div>
-
-                                {/* Remember Me & Forgot Password */}
-                                <div className="flex items-center justify-between text-[11.5px] pt-0.5">
-                                    <label className="flex items-center gap-2 cursor-pointer text-slate-600">
-                                        <input
-                                            type="checkbox"
-                                            checked={rememberMe}
-                                            onChange={e => setRememberMe(e.target.checked)}
-                                            className="rounded border-slate-300 text-blue-600 focus:ring-blue-500"
-                                        />
-                                        <span>Remember Me</span>
-                                    </label>
-                                    <button
-                                        type="button"
-                                        onClick={() => { setShowForgotModal(true); setForgotStep(1); setForgotError(""); }}
-                                        className="font-semibold text-blue-600 hover:underline cursor-pointer"
-                                    >
-                                        Forgot Password?
-                                    </button>
-                                </div>
-
-                                {/* Primary Log In Button */}
-                                <button
-                                    type="submit"
-                                    disabled={loading}
-                                    className="w-full py-2.5 px-4 rounded-xl font-bold text-xs text-white shadow-md transition-all flex items-center justify-center gap-2 mt-1 cursor-pointer bg-gradient-to-r from-blue-600 to-blue-700 hover:from-blue-700 hover:to-blue-800 active:scale-[0.99] disabled:opacity-70"
-                                >
-                                    <LogIn size={15} />
-                                    <span>{loading ? "Authenticating…" : "Log In"}</span>
-                                </button>
-
-                                {/* Divider */}
-                                <div className="flex items-center gap-3 my-2">
-                                    <div className="flex-1 h-px bg-slate-200" />
-                                    <span className="text-[11px] text-slate-400 font-medium">or continue with</span>
-                                    <div className="flex-1 h-px bg-slate-200" />
-                                </div>
-
-                                {/* Google Button */}
-                                <button
-                                    type="button"
-                                    onClick={handleGoogleAuth}
-                                    className="w-full py-2.5 px-4 rounded-xl border border-slate-200 hover:bg-slate-50 transition-all font-semibold text-xs text-slate-700 flex items-center justify-center gap-2.5 shadow-2xs cursor-pointer"
-                                >
-                                    <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24">
-                                        <path fill="#4285F4" d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z" />
-                                        <path fill="#34A853" d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z" />
-                                        <path fill="#FBBC05" d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.06H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.94l2.85-2.22.81-.63z" />
-                                        <path fill="#EA4335" d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.06l3.66 2.84c.87-2.6 3.3-4.52 6.16-4.52z" />
-                                    </svg>
-                                    <span>Continue with Google</span>
-                                </button>
-
-                                {/* Bottom Link */}
-                                <div className="text-center text-xs text-slate-500 mt-2">
-                                    Don't have an account?{" "}
-                                    <button
-                                        type="button"
-                                        onClick={() => switchMode("signup")}
-                                        className="text-blue-600 font-bold hover:underline cursor-pointer"
-                                    >
-                                        Sign Up
-                                    </button>
-                                </div>
-                            </form>
-                        </div>
-
-                        {/* ------------------------------------------------------------- */}
-                        {/* VERTICAL DIVIDER BETWEEN COLUMNS                              */}
-                        {/* ------------------------------------------------------------- */}
-                        <div className="hidden lg:block w-px bg-slate-200 self-stretch my-2 shrink-0" />
-
-                        {/* ------------------------------------------------------------- */}
-                        {/* COLUMN 2: CREATE ACCOUNT (SIGNUP)                              */}
-                        {/* ------------------------------------------------------------- */}
-                        <div className={`w-full lg:w-[48%] flex flex-col ${mode === "login" ? "hidden lg:flex" : "flex"}`}>
-                            {/* Blue User Plus Icon Badge */}
-                            <div className="w-13 h-13 rounded-2xl bg-blue-50 border border-blue-200/80 flex items-center justify-center text-blue-600 shadow-xs mx-auto mb-3.5">
-                                <UserPlus size={26} className="text-blue-600" />
-                            </div>
-                            <h2 className="text-2xl font-bold text-slate-900 text-center tracking-tight">Create Account</h2>
-                            <p className="text-[12px] text-slate-500 text-center mt-1 mb-4">Join CrimeVerse AI for advanced police intelligence</p>
-
-                            {/* Error / Success Banners for Signup */}
-                            {error && mode === "signup" && (
-                                <div className="mb-3 px-3 py-2 rounded-xl text-[11.5px] flex items-center gap-2 border bg-red-50 border-red-200 text-red-700">
-                                    <AlertTriangle size={14} className="shrink-0" />
-                                    <span>{error}</span>
-                                </div>
-                            )}
-                            {successMsg && mode === "signup" && (
-                                <div className="mb-3 px-3 py-2 rounded-xl text-[11.5px] flex items-center gap-2 border bg-emerald-50 border-emerald-200 text-emerald-700">
-                                    <CheckCircle2 size={14} className="shrink-0" />
-                                    <span>{successMsg}</span>
-                                </div>
-                            )}
-
-                            {/* Sign Up Form */}
-                            <form onSubmit={handleSignup} className="flex flex-col gap-2.5">
-                                {/* 1. Full Name */}
-                                <div className="relative">
-                                    <UserIcon size={16} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
-                                    <input
-                                        type="text"
-                                        placeholder="Full Name *"
-                                        value={signupFullName}
-                                        onChange={e => setSignupFullName(e.target.value)}
-                                        disabled={loading}
-                                        className="w-full pl-10 pr-3.5 py-2 text-xs rounded-xl border border-slate-200 bg-slate-50/50 focus:bg-white focus:border-blue-500 focus:ring-2 focus:ring-blue-100 outline-none transition-all text-slate-800 placeholder-slate-400"
-                                        autoFocus={mode === "signup"}
-                                    />
-                                </div>
-
-                                {/* 2. Police Badge Number */}
-                                <div className="relative">
-                                    <Shield size={16} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
-                                    <input
-                                        type="text"
-                                        placeholder="Police Badge Number *"
-                                        value={signupBadge}
-                                        onChange={e => setSignupBadge(e.target.value)}
-                                        disabled={loading}
-                                        className="w-full pl-10 pr-3.5 py-2 text-xs rounded-xl border border-slate-200 bg-slate-50/50 focus:bg-white focus:border-blue-500 focus:ring-2 focus:ring-blue-100 outline-none transition-all text-slate-800 placeholder-slate-400"
-                                    />
-                                </div>
-
-                                {/* 3. Official Email Address */}
-                                <div className="relative">
-                                    <Mail size={16} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
-                                    <input
-                                        type="email"
-                                        placeholder="Official Email Address *"
-                                        value={signupEmail}
-                                        onChange={e => setSignupEmail(e.target.value)}
-                                        disabled={loading}
-                                        className="w-full pl-10 pr-3.5 py-2 text-xs rounded-xl border border-slate-200 bg-slate-50/50 focus:bg-white focus:border-blue-500 focus:ring-2 focus:ring-blue-100 outline-none transition-all text-slate-800 placeholder-slate-400"
-                                    />
-                                </div>
-
-                                {/* 4. Station / Region */}
-                                <div className="relative">
-                                    <Landmark size={16} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400 z-10 pointer-events-none" />
-                                    <RegionPicker
-                                        regions={data.regions}
-                                        value={signupStation}
-                                        onChange={v => setSignupStation(v)}
-                                        placeholder="Station / Region *"
-                                        inputClassName="w-full pl-10 pr-3.5 py-2 text-xs rounded-xl border border-slate-200 bg-slate-50/50 focus:bg-white focus:border-blue-500 focus:ring-2 focus:ring-blue-100 outline-none transition-all text-slate-800 placeholder-slate-400"
-                                    />
-                                </div>
-
-                                {/* 5. Username */}
-                                <div className="relative">
-                                    <UserIcon size={16} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
-                                    <input
-                                        type="text"
-                                        placeholder="Username *"
-                                        value={signupUser}
-                                        onChange={e => setSignupUser(e.target.value)}
-                                        disabled={loading}
-                                        className="w-full pl-10 pr-3.5 py-2 text-xs rounded-xl border border-slate-200 bg-slate-50/50 focus:bg-white focus:border-blue-500 focus:ring-2 focus:ring-blue-100 outline-none transition-all text-slate-800 placeholder-slate-400"
-                                    />
-                                </div>
-
-                                {/* 6. Password */}
-                                <div className="relative">
-                                    <Lock size={16} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
-                                    <input
-                                        type={showSignupPass ? "text" : "password"}
-                                        placeholder="Password *"
-                                        value={signupPass}
-                                        onChange={e => setSignupPass(e.target.value)}
-                                        disabled={loading}
-                                        className="w-full pl-10 pr-10 py-2 text-xs rounded-xl border border-slate-200 bg-slate-50/50 focus:bg-white focus:border-blue-500 focus:ring-2 focus:ring-blue-100 outline-none transition-all text-slate-800 placeholder-slate-400"
-                                    />
-                                    <button
-                                        type="button"
-                                        onClick={() => setShowSignupPass(!showSignupPass)}
-                                        className="absolute right-3 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-600 cursor-pointer"
-                                    >
-                                        {showSignupPass ? <EyeOff size={15} /> : <Eye size={15} />}
-                                    </button>
-                                </div>
-
-                                {/* 7. Confirm Password */}
-                                <div className="relative">
-                                    <Lock size={16} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
-                                    <input
-                                        type={showSignupConfirm ? "text" : "password"}
-                                        placeholder="Confirm Password *"
-                                        value={signupConfirm}
-                                        onChange={e => setSignupConfirm(e.target.value)}
-                                        disabled={loading}
-                                        className="w-full pl-10 pr-10 py-2 text-xs rounded-xl border border-slate-200 bg-slate-50/50 focus:bg-white focus:border-blue-500 focus:ring-2 focus:ring-blue-100 outline-none transition-all text-slate-800 placeholder-slate-400"
-                                    />
-                                    <button
-                                        type="button"
-                                        onClick={() => setShowSignupConfirm(!showSignupConfirm)}
-                                        className="absolute right-3 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-600 cursor-pointer"
-                                    >
-                                        {showSignupConfirm ? <EyeOff size={15} /> : <Eye size={15} />}
-                                    </button>
-                                </div>
-
-                                {/* Password Requirements Box */}
-                                <div className="bg-[#F0F7FF] border border-[#BFDBFE] rounded-xl p-2.5 text-slate-700 my-0.5">
-                                    <div className="flex items-center justify-between font-bold text-[11px] text-slate-800 mb-1.5">
-                                        <div className="flex items-center gap-1.5">
-                                            <Shield size={13} className="text-blue-600 fill-blue-600 shrink-0" />
-                                            <span>Password Requirements:</span>
-                                        </div>
-                                        <button
-                                            type="button"
-                                            onClick={suggestStrongPass}
-                                            className="text-[10px] text-blue-600 font-bold hover:underline cursor-pointer"
-                                        >
-                                            ⚡ Auto-fill
-                                        </button>
-                                    </div>
-                                    <div className="flex flex-col gap-1 text-[10.5px]">
-                                        <div className="flex items-center gap-1.5">
-                                            {signupChecks.lenOk ? (
-                                                <Check size={13} className="text-emerald-600 stroke-[3] shrink-0" />
-                                            ) : (
-                                                <span className="w-3 text-center text-slate-400">•</span>
-                                            )}
-                                            <span className={signupChecks.lenOk ? "text-emerald-700 font-semibold" : "text-slate-500"}>
-                                                At least 12 characters
-                                            </span>
-                                        </div>
-                                        <div className="flex items-center gap-1.5">
-                                            {signupChecks.upperOk && signupChecks.lowerOk ? (
-                                                <Check size={13} className="text-emerald-600 stroke-[3] shrink-0" />
-                                            ) : (
-                                                <span className="w-3 text-center text-slate-400">•</span>
-                                            )}
-                                            <span className={signupChecks.upperOk && signupChecks.lowerOk ? "text-emerald-700 font-semibold" : "text-slate-500"}>
-                                                One uppercase & lowercase letter
-                                            </span>
-                                        </div>
-                                        <div className="flex items-center gap-1.5">
-                                            {signupChecks.numOk && signupChecks.specOk ? (
-                                                <Check size={13} className="text-emerald-600 stroke-[3] shrink-0" />
-                                            ) : (
-                                                <span className="w-3 text-center text-slate-400">•</span>
-                                            )}
-                                            <span className={signupChecks.numOk && signupChecks.specOk ? "text-emerald-700 font-semibold" : "text-slate-500"}>
-                                                One number and special character
-                                            </span>
-                                        </div>
-                                    </div>
-                                </div>
-
-                                {/* Primary Create Account Button */}
-                                <button
-                                    type="submit"
-                                    disabled={loading}
-                                    className="w-full py-2.5 px-4 rounded-xl font-bold text-xs text-white shadow-md transition-all flex items-center justify-center gap-2 cursor-pointer bg-gradient-to-r from-blue-600 to-blue-700 hover:from-blue-700 hover:to-blue-800 active:scale-[0.99] disabled:opacity-70 mt-1"
-                                >
-                                    <Users size={15} />
-                                    <span>{loading ? "Registering Officer…" : "Create Account"}</span>
-                                </button>
-
-                                {/* Divider */}
-                                <div className="flex items-center gap-3 my-1">
-                                    <div className="flex-1 h-px bg-slate-200" />
-                                    <span className="text-[11px] text-slate-400 font-medium">or continue with</span>
-                                    <div className="flex-1 h-px bg-slate-200" />
-                                </div>
-
-                                {/* Google Sign Up Button */}
-                                <button
-                                    type="button"
-                                    onClick={handleGoogleAuth}
-                                    className="w-full py-2.5 px-4 rounded-xl border border-slate-200 hover:bg-slate-50 transition-all font-semibold text-xs text-slate-700 flex items-center justify-center gap-2.5 shadow-2xs cursor-pointer"
-                                >
-                                    <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24">
-                                        <path fill="#4285F4" d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z" />
-                                        <path fill="#34A853" d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z" />
-                                        <path fill="#FBBC05" d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.06H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.94l2.85-2.22.81-.63z" />
-                                        <path fill="#EA4335" d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.06l3.66 2.84c.87-2.6 3.3-4.52 6.16-4.52z" />
-                                    </svg>
-                                    <span>Sign Up with Google</span>
-                                </button>
-
-                                {/* Bottom Link */}
-                                <div className="text-center text-xs text-slate-500 mt-1.5">
-                                    Already have an account?{" "}
-                                    <button
-                                        type="button"
-                                        onClick={() => switchMode("login")}
-                                        className="text-blue-600 font-bold hover:underline cursor-pointer"
-                                    >
-                                        Login
-                                    </button>
-                                </div>
-                            </form>
-                        </div>
-
-                    </div>
-
-                    {/* Quick Demo Credentials Footer Strip */}
-                    <div className="mt-4 pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2 text-[10.5px] text-slate-400">
-                        <div className="flex items-center gap-1.5">
-                            <ShieldCheck size={13} className="text-emerald-600" />
-                            <span>Argon2id Encrypted • Role-Based Access Control • Active Audit Vault</span>
-                        </div>
-                        <div className="flex items-center gap-2">
-                            <span className="font-medium text-slate-500">Quick Test:</span>
-                            <button
-                                type="button"
-                                onClick={fillDemoAdmin}
-                                className="px-2 py-0.5 rounded bg-blue-50 text-blue-700 font-bold hover:bg-blue-100 transition-all border border-blue-200 cursor-pointer"
-                            >
-                                Admin (LINA)
-                            </button>
-                            <button
-                                type="button"
-                                onClick={fillDemoOfficer}
-                                className="px-2 py-0.5 rounded bg-emerald-50 text-emerald-700 font-bold hover:bg-emerald-100 transition-all border border-emerald-200 cursor-pointer"
-                            >
-                                Officer (Sharma)
-                            </button>
-                            <button
-                                type="button"
-                                onClick={fillDemoSignup}
-                                className="px-2 py-0.5 rounded bg-slate-100 text-slate-700 font-bold hover:bg-slate-200 transition-all border border-slate-200 cursor-pointer"
-                            >
-                                ⚡ Sample Officer
-                            </button>
-                        </div>
-                    </div>
-
-                </div>
-            </div>
-
-            {/* Forgot / Reset Password Modal */}
-            {showForgotModal && (
-                <Modal title="Officer Account Password Recovery" onClose={() => setShowForgotModal(false)}>
-                    {forgotError && (
-                        <div className="mb-3 px-3 py-2 rounded-lg text-[11.5px] border" style={{ background: "#FDECEC", borderColor: "#FEB2B2", color: T.danger }}>
-                            {forgotError}
-                        </div>
-                    )}
-                    {forgotSuccess && (
-                        <div className="mb-3 px-3 py-2 rounded-lg text-[11.5px] border" style={{ background: "#E6FFFA", borderColor: "#81E6D9", color: T.success }}>
-                            {forgotSuccess}
-                        </div>
-                    )}
-
-                    {forgotStep === 1 ? (
-                        <div className="flex flex-col gap-3">
-                            <p className="text-[12px]" style={{ color: T.inkSoft }}>
-                                Enter your registered police email address or username. A single-use 15-minute cryptographic reset token will be dispatched.
-                            </p>
-                            <Field label="Email Address or Username">
-                                <input
-                                    style={inputStyle}
-                                    placeholder="e.g. officer@police.gov.in"
-                                    value={forgotIdent}
-                                    onChange={e => setForgotIdent(e.target.value)}
-                                    autoFocus
-                                />
-                            </Field>
-                            <div className="flex justify-end gap-2 mt-2">
-                                <Btn variant="ghost" onClick={() => setShowForgotModal(false)}>Cancel</Btn>
-                                <Btn icon={Mail} onClick={handleForgotRequest}>Request Reset Token</Btn>
-                            </div>
-                        </div>
-                    ) : (
-                        <div className="flex flex-col gap-3">
-                            <p className="text-[12px]" style={{ color: T.inkSoft }}>
-                                Enter the cryptographic reset token and your new strong password. All previous sessions will be securely revoked.
-                            </p>
-                            <Field label="Reset Token *">
-                                <input
-                                    style={inputStyle}
-                                    placeholder="Paste single-use token here"
-                                    value={resetToken}
-                                    onChange={e => setResetToken(e.target.value)}
-                                />
-                            </Field>
-                            <Field label="New Password * (Min 12 chars, upper, lower, num, spec)">
-                                <input
-                                    type="password"
-                                    style={inputStyle}
-                                    placeholder="Enter new master password"
-                                    value={resetNewPass}
-                                    onChange={e => setResetNewPass(e.target.value)}
-                                />
-                            </Field>
-                            <Field label="Confirm New Password *">
-                                <input
-                                    type="password"
-                                    style={inputStyle}
-                                    placeholder="Repeat new password"
-                                    value={resetConfirmPass}
-                                    onChange={e => setResetConfirmPass(e.target.value)}
-                                />
-                            </Field>
-                            <div className="flex justify-end gap-2 mt-2">
-                                <Btn variant="ghost" onClick={() => setShowForgotModal(false)}>Cancel</Btn>
-                                <Btn icon={KeyRound} onClick={handleResetSubmit}>Reset Password & Invalidate Sessions</Btn>
-                            </div>
-                        </div>
-                    )}
-                </Modal>
-            )}
-
-            {/* Google OAuth Configuration Notice Modal */}
-            {showGoogleModal && (
-                <Modal title="Google OAuth Setup Notice" onClose={() => setShowGoogleModal(false)}>
-                    <div className="flex flex-col gap-3 text-[12.5px]" style={{ color: T.ink }}>
-                        <div className="p-3 rounded-lg border" style={{ background: "#FEFCBF", borderColor: "#F6E05E", color: "#744210" }}>
-                            <strong>Google OAuth Credentials Required</strong><br />
-                            To authenticate live users via Google/Gmail on this deployment, configure your Google Cloud project credentials in <code>backend/.env</code>.
-                        </div>
-                        <ol className="list-decimal list-inside space-y-1 text-[12px]" style={{ color: T.inkSoft }}>
-                            <li>Create a project in the <strong>Google Cloud Console</strong>.</li>
-                            <li>Configure the <strong>OAuth Consent Screen</strong> (scopes: openid, email, profile).</li>
-                            <li>Create <strong>OAuth 2.0 Client ID</strong> (Web Application).</li>
-                            <li>Add Authorized JavaScript origin: <code>http://localhost:3000</code>.</li>
-                            <li>Add Authorized Redirect URI: <code>http://127.0.0.1:8000/api/auth/google/callback</code>.</li>
-                            <li>Paste <code>GOOGLE_CLIENT_ID</code> and <code>GOOGLE_CLIENT_SECRET</code> into <code>backend/.env</code> and restart the server.</li>
-                        </ol>
-                        <div className="flex justify-end mt-2">
-                            <Btn onClick={() => setShowGoogleModal(false)}>Understood</Btn>
-                        </div>
-                    </div>
-                </Modal>
-            )}
         </div>
     );
 }
@@ -4337,6 +3253,10 @@ function FIRModule({ app, toast, session, go }) {
             district: session?.station || "",
             station: session?.station ? (session.station.toLowerCase().endsWith("ps") || session.station.toLowerCase().endsWith("station") ? session.station : `${session.station} PS`) : "",
             incident_location: "",
+            state: "",
+            city: "",
+            latitude: "",
+            longitude: "",
             complainant: null,
             officer: session?.person_id || null,
             narrative: "",
@@ -4375,16 +3295,24 @@ function FIRModule({ app, toast, session, go }) {
         const generatedNum = `FIR/${year}/${stClean}/${String(count).padStart(4, "0")}`;
         const firId = genId("fir");
 
+        const latVal = form.latitude !== "" && form.latitude !== undefined ? parseFloat(form.latitude) : null;
+        const lonVal = form.longitude !== "" && form.longitude !== undefined ? parseFloat(form.longitude) : null;
+
         const newFir = {
             id: firId,
             fir_number: generatedNum,
             filed_date: filedDate,
             occurrence_date: form.occurrence_date || filedDate,
+            incident_time: form.occurrence_time || null,
             reported_date: `${filedDate} ${form.reported_time || ""}`.trim(),
             station: stationName,
             category: form.category,
             district: resolvedDistrict,
             incident_location: form.incident_location || resolvedDistrict,
+            state: form.state ? form.state.trim() : null,
+            city: form.city ? form.city.trim() : null,
+            latitude: Number.isFinite(latVal) ? latVal : null,
+            longitude: Number.isFinite(lonVal) ? lonVal : null,
             narrative: form.narrative.trim(),
             complainant_id: complainantId,
             status: initialInvStatus,
@@ -4403,11 +3331,16 @@ function FIRModule({ app, toast, session, go }) {
                 fir_number: newFir.fir_number,
                 category: newFir.category,
                 occurrence_date: newFir.occurrence_date,
+                incident_time: newFir.incident_time,
                 reported_date: newFir.reported_date,
                 filed_date: newFir.filed_date,
                 station: newFir.station,
                 district: newFir.district,
                 incident_location: newFir.incident_location,
+                state: newFir.state,
+                city: newFir.city,
+                latitude: newFir.latitude,
+                longitude: newFir.longitude,
                 complainant_id: newFir.complainant_id,
                 narrative: newFir.narrative,
                 officer_id: newFir.officer_id,
@@ -5062,9 +3995,49 @@ function FIRModule({ app, toast, session, go }) {
                         <Field label="Incident Location / Landmark">
                             <input
                                 style={inputStyle}
-                                placeholder="Specific street, landmark, or GPS"
+                                placeholder="Specific street, landmark, or locality"
                                 value={form.incident_location}
                                 onChange={e => setForm({ ...form, incident_location: e.target.value })}
+                            />
+                        </Field>
+                    </div>
+
+                    {/* Optional Precise Geospatial Coordinates & City / State */}
+                    <div className="grid grid-cols-2 md:grid-cols-4 gap-3 mt-3">
+                        <Field label="State (Optional)">
+                            <input
+                                style={inputStyle}
+                                placeholder="e.g. Karnataka"
+                                value={form.state || ""}
+                                onChange={e => setForm({ ...form, state: e.target.value })}
+                            />
+                        </Field>
+                        <Field label="City (Optional)">
+                            <input
+                                style={inputStyle}
+                                placeholder="e.g. Bengaluru"
+                                value={form.city || ""}
+                                onChange={e => setForm({ ...form, city: e.target.value })}
+                            />
+                        </Field>
+                        <Field label="GPS Latitude (Optional)">
+                            <input
+                                type="number"
+                                step="any"
+                                style={inputStyle}
+                                placeholder="e.g. 12.9716"
+                                value={form.latitude ?? ""}
+                                onChange={e => setForm({ ...form, latitude: e.target.value })}
+                            />
+                        </Field>
+                        <Field label="GPS Longitude (Optional)">
+                            <input
+                                type="number"
+                                step="any"
+                                style={inputStyle}
+                                placeholder="e.g. 77.5946"
+                                value={form.longitude ?? ""}
+                                onChange={e => setForm({ ...form, longitude: e.target.value })}
                             />
                         </Field>
                     </div>
@@ -6041,38 +5014,348 @@ function CaseModule({ app, toast, session }) {
 }
 
 // ---------------------------------------------------------------------------
+// ERROR BOUNDARY — Prevents unhandled module exceptions from white-screening
+// ---------------------------------------------------------------------------
+class ModuleErrorBoundary extends React.Component {
+    constructor(props) {
+        super(props);
+        this.state = { hasError: false, errorMessage: "" };
+    }
+    static getDerivedStateFromError(error) {
+        return { hasError: true, errorMessage: error?.message || "Unexpected rendering error." };
+    }
+    componentDidCatch(error, info) {
+        console.error(`[CrimeVerse ${this.props.moduleName || "Module"} Error]`, error, info);
+    }
+    render() {
+        if (this.state.hasError) {
+            return (
+                <div className="p-6 flex-1 flex items-center justify-center" style={{ background: T.bg2 }}>
+                    <Card className="p-6 max-w-md text-center border border-rose-200">
+                        <AlertTriangle size={24} className="text-rose-600 mx-auto mb-2" />
+                        <div className="text-sm font-bold text-slate-900">
+                            {this.props.moduleName || "Module"} Encountered an Error
+                        </div>
+                        <div className="text-xs text-slate-600 mt-1 mb-4">
+                            {this.state.errorMessage}
+                        </div>
+                        <Btn
+                            icon={RefreshCcw}
+                            onClick={() => this.setState({ hasError: false, errorMessage: "" })}
+                        >
+                            Retry Module
+                        </Btn>
+                    </Card>
+                </div>
+            );
+        }
+        return this.props.children;
+    }
+}
+
+// ---------------------------------------------------------------------------
 // ANALYTICS
 // ---------------------------------------------------------------------------
 function AnalyticsModule({ app }) {
     const { data } = app;
-    const firs = Object.values(data.firs);
-    const byCategory = CATEGORIES.map(cat => ({ name: cat, value: firs.filter(f => f.category === cat).length })).filter(d => d.value > 0);
-    const byRegion = data.regions.map(d => ({ region: d, cases: firs.filter(f => f.district === d).length })).filter(d => d.cases > 0).sort((a, b) => b.cases - a.cases).slice(0, 10);
-    const monthMap = {};
-    firs.forEach(f => { const m = f.filed_date.slice(0, 7); monthMap[m] = monthMap[m] || { month: m, cases: 0, resolved: 0 }; monthMap[m].cases++; if (f.status === "Closed") monthMap[m].resolved++; });
-    const trend = Object.values(monthMap).sort((a, b) => a.month.localeCompare(b.month));
-    const colors = [T.primary, T.accent, T.warning, T.success, T.secondary, T.danger, T.inkSoft];
+    const rawFirs = Object.values(data?.firs || {});
+    const rawCases = Object.values(data?.cases || {});
+
+    const [filterCategory, setFilterCategory] = useState("All");
+    const [filterRegion, setFilterRegion] = useState("All");
+    const [startDate, setStartDate] = useState("");
+    const [endDate, setEndDate] = useState("");
+    const [trendGranularity, setTrendGranularity] = useState("month"); // "month" | "day"
+
+    const [gisStats, setGisStats] = useState(null);
+    const [analyticsLoading, setAnalyticsLoading] = useState(true);
+    const [analyticsError, setAnalyticsError] = useState("");
 
     const [clusterData, setClusterData] = useState(null);
+    const [clusterError, setClusterError] = useState("");
     const [stateSearch, setStateSearch] = useState("");
 
-    useEffect(() => {
+    const fetchAllAnalytics = () => {
+        setAnalyticsLoading(true);
+        setAnalyticsError("");
+        setClusterError("");
+
+        const token = localStorage.getItem("crimeverse_token");
+        const headers = token ? { Authorization: `Bearer ${token}` } : {};
+        const params = new URLSearchParams();
+        if (filterCategory !== "All") params.set("category", filterCategory);
+        if (filterRegion !== "All") params.set("state", filterRegion);
+        if (startDate) params.set("start_date", startDate);
+        if (endDate) params.set("end_date", endDate);
+
+        axios.get(`${API_BASE}/gis/analytics?${params.toString()}`, { headers })
+            .then(res => setGisStats(res.data))
+            .catch(err => {
+                console.error("Failed to fetch crime analytics:", err);
+                setAnalyticsError(err.response?.data?.detail || "Failed to load crime statistics from backend.");
+            })
+            .finally(() => setAnalyticsLoading(false));
+
         axios.get(`${API_BASE}/crime/clusters`)
             .then(res => setClusterData(res.data))
-            .catch(err => console.error("Failed to fetch ML clusters:", err));
-    }, []);
+            .catch(err => {
+                console.error("Failed to fetch ML clusters:", err);
+                setClusterError(err.response?.data?.detail || "ML clustering endpoint unavailable.");
+            });
+    };
 
+    useEffect(() => {
+        fetchAllAnalytics();
+    }, [filterCategory, filterRegion, startDate, endDate, rawFirs.length, rawCases.length]);
+
+    const incidents = gisStats?.crime_points || [];
+    const unmapped = gisStats?.unmapped_records || [];
+    const allFilteredRecords = [...incidents, ...unmapped];
+    const summary = gisStats?.summary || {};
+    const filterOpts = gisStats?.filter_options || {};
+
+    // Total deduplicated FIR count vs linked Case count (strictly separated)
+    const totalFirRecords = summary.total_firs ?? 0;
+    const linkedCasesCount = summary.total_cases_linked ?? 0;
+    const openFirCount = summary.open_investigations ?? 0;
+
+    const categoryDist = Object.entries(gisStats?.category_distribution || {})
+        .map(([name, value]) => ({ name, value: Number(value) || 0 }))
+        .filter(d => d.value > 0)
+        .sort((a, b) => b.value - a.value);
+
+    const statusDist = Object.entries(gisStats?.investigation_status_distribution || {})
+        .map(([status, count]) => ({ status, count: Number(count) || 0 }))
+        .filter(d => d.count > 0)
+        .sort((a, b) => b.count - a.count);
+
+    // Date trends derived safely from actual FIR dates (supports Monthly or Daily view)
+    const trendMap = {};
+    allFilteredRecords.forEach(rec => {
+        const rawDate = String(rec?.incident_date || rec?.filed_date || "").trim();
+        if (!rawDate) return;
+        const key = trendGranularity === "day" ? rawDate.slice(0, 10) : rawDate.slice(0, 7);
+        if (!key) return;
+        if (!trendMap[key]) trendMap[key] = { period: key, firs: 0, closed: 0 };
+        trendMap[key].firs += 1;
+        if (String(rec?.investigation_status || rec?.status || "").toLowerCase() === "closed") {
+            trendMap[key].closed += 1;
+        }
+    });
+    const trendData = Object.values(trendMap).sort((a, b) => a.period.localeCompare(b.period));
+
+    // Normalized State & District distribution from backend (falls back to States if Districts sparse)
+    const stateDist = (gisStats?.states || []).map(s => ({
+        name: s.state,
+        firs: s.fir_count,
+        cases: s.case_count,
+    }));
+    const districtDist = (gisStats?.districts || []).map(d => ({
+        name: `${d.district} (${d.state})`,
+        firs: d.fir_count,
+        cases: d.case_count,
+    }));
+    const geoChartData = (districtDist.length > 0 ? districtDist : stateDist).slice(0, 10);
+
+    const colors = [T.primary, T.accent, T.warning, T.success, T.secondary, T.danger, T.inkSoft];
     const stateList = clusterData?.state_records || [];
     const filteredStates = stateList.filter(s => (s["STATE NAME"] || "").toLowerCase().includes(stateSearch.toLowerCase()));
+    const availableRegions = filterOpts.states || [];
+    const availableCats = Array.from(new Set([...CATEGORIES, ...(filterOpts.categories || [])]));
 
     return (
-        <div className="p-6 overflow-y-auto flex-1" style={{ background: T.bg2 }}>
-            <SectionHeader title="Crime Analytics & Machine Learning" subtitle="Incident analytics from FIRs and ML-driven state crime clustering" />
+        <div className="p-6 overflow-y-auto flex-1 flex flex-col gap-4" style={{ background: T.bg2 }}>
+            <SectionHeader
+                title="Crime Analytics & Machine Learning"
+                subtitle="Deduplicated database FIR trends, jurisdictional distributions, and KMeans state clustering"
+                right={
+                    <Btn icon={RefreshCcw} variant="ghost" onClick={fetchAllAnalytics} disabled={analyticsLoading}>
+                        {analyticsLoading ? "Refreshing…" : "Refresh"}
+                    </Btn>
+                }
+            />
+
+            {/* Analytical Filter Toolbar */}
+            <Card className="p-3.5">
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5 items-end">
+                    <div>
+                        <label className="block text-[10.5px] font-semibold mb-1" style={{ color: T.inkSoft }}>Crime Category</label>
+                        <select style={{ ...inputStyle, width: "100%" }} value={filterCategory} onChange={e => setFilterCategory(e.target.value)}>
+                            <option value="All">All Categories</option>
+                            {availableCats.map(c => <option key={c} value={c}>{c}</option>)}
+                        </select>
+                    </div>
+                    <div>
+                        <label className="block text-[10.5px] font-semibold mb-1" style={{ color: T.inkSoft }}>State / Region</label>
+                        <select style={{ ...inputStyle, width: "100%" }} value={filterRegion} onChange={e => setFilterRegion(e.target.value)}>
+                            <option value="All">All States / Regions</option>
+                            {availableRegions.map(r => <option key={r} value={r}>{r}</option>)}
+                        </select>
+                    </div>
+                    <div>
+                        <label className="block text-[10.5px] font-semibold mb-1" style={{ color: T.inkSoft }}>From Date</label>
+                        <input type="date" style={{ ...inputStyle, width: "100%" }} value={startDate} onChange={e => setStartDate(e.target.value)} />
+                    </div>
+                    <div>
+                        <label className="block text-[10.5px] font-semibold mb-1" style={{ color: T.inkSoft }}>To Date</label>
+                        <input type="date" style={{ ...inputStyle, width: "100%" }} value={endDate} onChange={e => setEndDate(e.target.value)} />
+                    </div>
+                    <div className="flex gap-2">
+                        <Btn
+                            variant="ghost"
+                            icon={RotateCcw}
+                            onClick={() => {
+                                setFilterCategory("All");
+                                setFilterRegion("All");
+                                setStartDate("");
+                                setEndDate("");
+                            }}
+                        >
+                            Reset Filters
+                        </Btn>
+                    </div>
+                </div>
+            </Card>
+
+            {/* Recoverable API Error Banner */}
+            {analyticsError && (
+                <div className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs flex items-center justify-between gap-3">
+                    <div className="flex items-center gap-2">
+                        <AlertTriangle size={15} />
+                        <span>{analyticsError}</span>
+                    </div>
+                    <Btn variant="danger" icon={RefreshCcw} onClick={fetchAllAnalytics}>Retry</Btn>
+                </div>
+            )}
+
+            {/* KPI Summary Cards (FIRs vs Cases strictly separated) */}
+            <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+                <Card className="p-4">
+                    <div className="text-[11px] font-semibold" style={{ color: T.inkSoft }}>Total FIR Records</div>
+                    <div className="text-2xl font-bold mt-1" style={{ color: T.ink }}>{analyticsLoading ? "…" : totalFirRecords}</div>
+                    <div className="text-[10.5px] mt-0.5" style={{ color: T.inkSoft }}>Unique deduplicated FIRs</div>
+                </Card>
+                <Card className="p-4">
+                    <div className="text-[11px] font-semibold" style={{ color: T.inkSoft }}>Open FIR Investigations</div>
+                    <div className="text-2xl font-bold mt-1" style={{ color: T.warning }}>{analyticsLoading ? "…" : openFirCount}</div>
+                    <div className="text-[10.5px] mt-0.5" style={{ color: T.inkSoft }}>Pending / Active FIRs</div>
+                </Card>
+                <Card className="p-4">
+                    <div className="text-[11px] font-semibold" style={{ color: T.inkSoft }}>Linked Investigation Cases</div>
+                    <div className="text-2xl font-bold mt-1" style={{ color: T.primary }}>{analyticsLoading ? "…" : linkedCasesCount}</div>
+                    <div className="text-[10.5px] mt-0.5" style={{ color: T.inkSoft }}>Separate from FIR totals</div>
+                </Card>
+                <Card className="p-4">
+                    <div className="text-[11px] font-semibold" style={{ color: T.inkSoft }}>Crime Categories Active</div>
+                    <div className="text-2xl font-bold mt-1" style={{ color: T.success }}>{analyticsLoading ? "…" : categoryDist.length}</div>
+                    <div className="text-[10.5px] mt-0.5" style={{ color: T.inkSoft }}>Across {stateDist.length} state(s)</div>
+                </Card>
+            </div>
+
+            {/* ── FIR Statistics & Charts ── */}
+            {analyticsLoading && !gisStats ? (
+                <Card className="p-10 text-center">
+                    <RefreshCcw size={24} className="animate-spin text-blue-600 mx-auto mb-2" />
+                    <div className="text-xs font-medium" style={{ color: T.inkSoft }}>Loading real-time crime analytics from database…</div>
+                </Card>
+            ) : totalFirRecords === 0 ? (
+                <Card className="p-6">
+                    <EmptyState label="No FIR records match your active filter or database yet — analytics charts will render automatically when FIR records exist." />
+                </Card>
+            ) : (
+                <>
+                    <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+                        <Card className="lg:col-span-8 p-5">
+                            <div className="flex items-center justify-between mb-3">
+                                <div className="text-[12.5px] font-semibold" style={{ color: T.ink }}>FIR Crime Trends by Date</div>
+                                <div className="inline-flex rounded-lg border border-slate-200 overflow-hidden text-[10.5px]">
+                                    <button type="button" onClick={() => setTrendGranularity("month")} className="px-2 py-1 font-medium cursor-pointer" style={{ background: trendGranularity === "month" ? T.primary : T.bg, color: trendGranularity === "month" ? "#fff" : T.inkSoft }}>Monthly</button>
+                                    <button type="button" onClick={() => setTrendGranularity("day")} className="px-2 py-1 font-medium cursor-pointer" style={{ background: trendGranularity === "day" ? T.primary : T.bg, color: trendGranularity === "day" ? "#fff" : T.inkSoft }}>Daily</button>
+                                </div>
+                            </div>
+                            {trendData.length === 0 ? (
+                                <EmptyState label="No dated FIR incidents recorded in selected range." />
+                            ) : (
+                                <ResponsiveContainer width="100%" height={230}>
+                                    <LineChart data={trendData}>
+                                        <CartesianGrid stroke={T.border} vertical={false} />
+                                        <XAxis dataKey="period" tick={{ fontSize: 11 }} />
+                                        <YAxis allowDecimals={false} tick={{ fontSize: 11 }} />
+                                        <Tooltip />
+                                        <Legend wrapperStyle={{ fontSize: 11 }} />
+                                        <Line type="monotone" dataKey="firs" stroke={T.primary} strokeWidth={2.5} name="FIR Incidents Filed" />
+                                        <Line type="monotone" dataKey="closed" stroke={T.success} strokeWidth={2.5} name="Closed FIRs" />
+                                    </LineChart>
+                                </ResponsiveContainer>
+                            )}
+                        </Card>
+
+                        <Card className="lg:col-span-4 p-5">
+                            <div className="text-[12.5px] font-semibold mb-3" style={{ color: T.ink }}>Crime Category Distribution</div>
+                            {categoryDist.length === 0 ? (
+                                <EmptyState label="No category breakdown available." />
+                            ) : (
+                                <ResponsiveContainer width="100%" height={230}>
+                                    <PieChart>
+                                        <Pie data={categoryDist} dataKey="value" nameKey="name" innerRadius={42} outerRadius={72}>
+                                            {categoryDist.map((c, i) => <Cell key={c.name} fill={colors[i % colors.length]} />)}
+                                        </Pie>
+                                        <Tooltip />
+                                        <Legend wrapperStyle={{ fontSize: 10.5 }} />
+                                    </PieChart>
+                                </ResponsiveContainer>
+                            )}
+                        </Card>
+                    </div>
+
+                    <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+                        <Card className="lg:col-span-6 p-5">
+                            <div className="text-[12.5px] font-semibold mb-3" style={{ color: T.ink }}>State / District FIR Distribution</div>
+                            {geoChartData.length === 0 ? (
+                                <EmptyState label="No resolved regional data recorded." />
+                            ) : (
+                                <ResponsiveContainer width="100%" height={240}>
+                                    <BarChart data={geoChartData} layout="vertical" margin={{ left: 10 }}>
+                                        <CartesianGrid stroke={T.border} horizontal={false} />
+                                        <XAxis type="number" allowDecimals={false} tick={{ fontSize: 10 }} />
+                                        <YAxis type="category" dataKey="name" tick={{ fontSize: 10 }} width={150} />
+                                        <Tooltip />
+                                        <Bar dataKey="firs" name="FIR Records" fill={T.secondary} radius={[0, 4, 4, 0]} />
+                                    </BarChart>
+                                </ResponsiveContainer>
+                            )}
+                        </Card>
+
+                        <Card className="lg:col-span-6 p-5">
+                            <div className="text-[12.5px] font-semibold mb-3" style={{ color: T.ink }}>Investigation Status Distribution</div>
+                            {statusDist.length === 0 ? (
+                                <EmptyState label="No status data recorded." />
+                            ) : (
+                                <ResponsiveContainer width="100%" height={240}>
+                                    <BarChart data={statusDist}>
+                                        <CartesianGrid stroke={T.border} vertical={false} />
+                                        <XAxis dataKey="status" tick={{ fontSize: 10 }} />
+                                        <YAxis allowDecimals={false} tick={{ fontSize: 10 }} />
+                                        <Tooltip />
+                                        <Bar dataKey="count" name="FIRs" fill={T.accent} radius={[4, 4, 0, 0]} />
+                                    </BarChart>
+                                </ResponsiveContainer>
+                            )}
+                        </Card>
+                    </div>
+                </>
+            )}
 
             {/* ── ML Crime Intelligence: KMeans Clustering ── */}
+            {clusterError && !clusterData && (
+                <Card className="p-4 border border-amber-200 bg-amber-50 text-amber-800 text-xs flex items-center justify-between">
+                    <span>ML State Clustering unavailable: {clusterError}</span>
+                    <Btn variant="ghost" icon={RefreshCcw} onClick={fetchAllAnalytics}>Retry</Btn>
+                </Card>
+            )}
             {clusterData && (
-                <Card className="p-5 mb-5" style={{ border: `1.5px solid ${T.primary}33` }}>
-                    <div className="flex items-center justify-between mb-3 pb-2" style={{ borderBottom: `1px solid ${T.border}` }}>
+                <Card className="p-5" style={{ border: `1.5px solid ${T.primary}33` }}>
+                    <div className="flex flex-wrap items-center justify-between gap-2 mb-3 pb-2" style={{ borderBottom: `1px solid ${T.border}` }}>
                         <div className="flex items-center gap-2">
                             <div style={{ width: 28, height: 28, borderRadius: 6, background: `linear-gradient(135deg, ${T.primary}, ${T.accent})`, display: "flex", alignItems: "center", justifyContent: "center" }}>
                                 <Sparkles size={14} color="#fff" />
@@ -6083,39 +5366,39 @@ function AnalyticsModule({ app }) {
                             </div>
                         </div>
                         <div className="flex items-center gap-2">
-                            <span className="text-[11px] px-2 py-0.5 rounded font-medium" style={{ background: "#EDE9FE", color: "#6D28D9" }}>36 States/UTs Modeled</span>
+                            <span className="text-[11px] px-2 py-0.5 rounded font-medium" style={{ background: "#EDE9FE", color: "#6D28D9" }}>{clusterData.total_states || 36} States/UTs Modeled</span>
                             <span className="text-[11px] px-2 py-0.5 rounded font-medium" style={{ background: "#DCFCE7", color: "#15803D" }}>Model Active</span>
                         </div>
                     </div>
 
-                    <div className="grid gap-3 mb-4" style={{ gridTemplateColumns: "1fr 1fr" }}>
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3 mb-4">
                         <div className="p-3.5 rounded-lg" style={{ background: T.bg, border: `1px solid ${T.border}` }}>
                             <div className="flex items-center justify-between mb-1">
                                 <span className="text-[12px] font-semibold" style={{ color: T.ink }}>Cluster 0: Baseline Profile</span>
-                                <Pill level="neutral">{clusterData.clusters?.cluster_0?.summary?.count || 34} States</Pill>
+                                <Pill level="neutral">{clusterData.clusters?.cluster_0?.summary?.count ?? 0} States</Pill>
                             </div>
                             <div className="text-[11px] mb-2" style={{ color: T.inkSoft }}>Moderate crime rates with steady annual variance across historical benchmarks.</div>
                             <div className="text-[11px] flex gap-4" style={{ color: T.ink }}>
-                                <span>Avg Rate: <strong>{clusterData.clusters?.cluster_0?.summary?.avg_crime_rate || "172.5"}</strong></span>
-                                <span>Change %: <strong>{clusterData.clusters?.cluster_0?.summary?.avg_crime_change_pct || "-2.1%"}</strong></span>
+                                <span>Avg Rate: <strong>{clusterData.clusters?.cluster_0?.summary?.avg_crime_rate ?? "—"}</strong></span>
+                                <span>Change %: <strong>{clusterData.clusters?.cluster_0?.summary?.avg_crime_change_pct ?? "—"}%</strong></span>
                             </div>
                         </div>
                         <div className="p-3.5 rounded-lg" style={{ background: "#FFFBEB", border: `1px solid #FCD34D` }}>
                             <div className="flex items-center justify-between mb-1">
                                 <span className="text-[12px] font-semibold" style={{ color: "#92400E" }}>Cluster 1: High Density / Growth</span>
-                                <Pill level="warning">{clusterData.clusters?.cluster_1?.summary?.count || 2} States/UTs</Pill>
+                                <Pill level="warning">{clusterData.clusters?.cluster_1?.summary?.count ?? 0} States/UTs</Pill>
                             </div>
-                            <div className="text-[11px] mb-2" style={{ color: "#78350F" }}>States exhibiting significantly elevated per-capita reporting density and change variation.</div>
+                            <div className="text-[11px] mb-2" style={{ color: "#78350F" }}>States exhibiting elevated per-capita reporting density and change variation.</div>
                             <div className="text-[11px] flex gap-4" style={{ color: "#78350F" }}>
-                                <span>Avg Rate: <strong>{clusterData.clusters?.cluster_1?.summary?.avg_crime_rate || "851.2"}</strong></span>
-                                <span>Change %: <strong>{clusterData.clusters?.cluster_1?.summary?.avg_crime_change_pct || "+30.2%"}</strong></span>
+                                <span>Avg Rate: <strong>{clusterData.clusters?.cluster_1?.summary?.avg_crime_rate ?? "—"}</strong></span>
+                                <span>Change %: <strong>{clusterData.clusters?.cluster_1?.summary?.avg_crime_change_pct ?? "—"}%</strong></span>
                             </div>
                         </div>
                     </div>
 
                     {/* State cluster explorer */}
                     <div className="mt-3">
-                        <div className="flex items-center justify-between mb-2">
+                        <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
                             <span className="text-[11.5px] font-semibold" style={{ color: T.ink }}>Explore State Cluster Assignments:</span>
                             <input
                                 placeholder="Search State / UT (e.g. Kerala, Delhi, Karnataka)..."
@@ -6136,7 +5419,7 @@ function AnalyticsModule({ app }) {
                                     </tr>
                                 </thead>
                                 <tbody>
-                                    {filteredStates.slice(0, 10).map((s, idx) => (
+                                    {filteredStates.slice(0, 12).map((s, idx) => (
                                         <tr key={idx} style={{ borderTop: `1px solid ${T.border}`, background: idx % 2 === 0 ? T.bg : T.bg2 }}>
                                             <td className="px-3 py-1.5 font-semibold" style={{ color: T.ink }}>{s["STATE NAME"]}</td>
                                             <td className="px-3 py-1.5">
@@ -6155,34 +5438,10 @@ function AnalyticsModule({ app }) {
                             </table>
                         </div>
                         <div className="text-[10px] mt-2 italic" style={{ color: T.inkSoft }}>
-                            ⚖️ Statistical Note: Cluster assignments represent multi-variable grouping patterns across historical aggregate metrics. They do not predict crime or evaluate regional safety.
+                            Statistical Note: Cluster assignments represent multi-variable grouping patterns across historical aggregate metrics. They do not predict crime or evaluate regional safety.
                         </div>
                     </div>
                 </Card>
-            )}
-
-            {/* ── FIR Dashboard Charts ── */}
-            {firs.length === 0 ? (
-                <Card className="p-5">
-                    <EmptyState label="No FIR data recorded yet — local case charts will populate as FIRs are filed." />
-                </Card>
-            ) : (
-                <>
-                    <div className="grid gap-4" style={{ gridTemplateColumns: "2fr 1fr" }}>
-                        <Card className="p-5">
-                            <div className="text-[12.5px] font-semibold mb-3" style={{ color: T.ink }}>Reported vs Resolved by Month</div>
-                            <ResponsiveContainer width="100%" height={220}><LineChart data={trend}><CartesianGrid stroke={T.border} vertical={false} /><XAxis dataKey="month" tick={{ fontSize: 11 }} /><YAxis tick={{ fontSize: 11 }} /><Tooltip /><Line type="monotone" dataKey="cases" stroke={T.primary} strokeWidth={2.5} name="Reported" /><Line type="monotone" dataKey="resolved" stroke={T.accent} strokeWidth={2.5} name="Resolved" /></LineChart></ResponsiveContainer>
-                        </Card>
-                        <Card className="p-5">
-                            <div className="text-[12.5px] font-semibold mb-3" style={{ color: T.ink }}>By Category</div>
-                            <ResponsiveContainer width="100%" height={190}><PieChart><Pie data={byCategory} dataKey="value" nameKey="name" innerRadius={40} outerRadius={65}>{byCategory.map((c, i) => <Cell key={i} fill={colors[i % colors.length]} />)}</Pie><Tooltip /></PieChart></ResponsiveContainer>
-                        </Card>
-                    </div>
-                    <Card className="p-5 mt-4">
-                        <div className="text-[12.5px] font-semibold mb-3" style={{ color: T.ink }}>By Region (top 10 nationwide)</div>
-                        <ResponsiveContainer width="100%" height={240}><BarChart data={byRegion} layout="vertical" margin={{ left: 20 }}><CartesianGrid stroke={T.border} horizontal={false} /><XAxis type="number" tick={{ fontSize: 10 }} /><YAxis type="category" dataKey="region" tick={{ fontSize: 9.5 }} width={160} /><Tooltip /><Bar dataKey="cases" fill={T.secondary} radius={[0, 4, 4, 0]} /></BarChart></ResponsiveContainer>
-                    </Card>
-                </>
             )}
         </div>
     );
@@ -6195,20 +5454,26 @@ function GraphModule({ app, session, toast }) {
     const { data } = app;
     const firs = Object.values(data?.firs || {});
     const cases = Object.values(data?.cases || {});
-    const persons = data?.persons || {};
+    const personsMap = data?.persons || {};
+    const personsList = Object.values(personsMap);
     const evidence = data?.evidence || {};
 
     // Investigation Scope State
     const [selectedFirs, setSelectedFirs] = useState([]);
     const [selectedCases, setSelectedCases] = useState([]);
+    const [selectedPersons, setSelectedPersons] = useState([]);
     const [scopeMode, setScopeMode] = useState("all"); // "all", "custom"
     const [searchScope, setSearchScope] = useState("");
     const [filterStation, setFilterStation] = useState("All");
     const [filterCategory, setFilterCategory] = useState("All");
     const [filterStatus, setFilterStatus] = useState("All");
+    const [filterRelType, setFilterRelType] = useState("All");
+    const [startDate, setStartDate] = useState("");
+    const [endDate, setEndDate] = useState("");
 
     // Graph & Timeline Data
     const [loading, setLoading] = useState(false);
+    const [graphError, setGraphError] = useState("");
     const [graphData, setGraphData] = useState(null);
     const [activeTab, setActiveTab] = useState("workspace"); // "workspace", "timeline", "cross_case", "extractions", "report"
     
@@ -6239,9 +5504,12 @@ function GraphModule({ app, session, toast }) {
     async function handleGenerateGraph(forcedScope = null) {
         const effScope = forcedScope || scopeMode;
         setLoading(true);
+        setGraphError("");
         setSelectedNode(null);
         setSelectedEdge(null);
         try {
+            const token = localStorage.getItem("crimeverse_token");
+            const headers = token ? { Authorization: `Bearer ${token}` } : {};
             const payload = {
                 fir_ids: effScope === "all" ? [] : selectedFirs,
                 case_ids: effScope === "all" ? [] : selectedCases,
@@ -6249,20 +5517,28 @@ function GraphModule({ app, session, toast }) {
                 filters: {
                     station: filterStation,
                     category: filterCategory,
-                    status: filterStatus
+                    status: filterStatus,
+                    person_ids: effScope === "all" ? [] : selectedPersons,
+                    relationship_type: filterRelType,
+                    start_date: startDate || undefined,
+                    end_date: endDate || undefined,
                 },
                 user_station: session?.station,
                 user_role: session?.role
             };
 
-            const resp = await axios.post(`${API_BASE}/relationship-graph/generate`, payload);
+            const resp = await axios.post(`${API_BASE}/relationship-graph/generate`, payload, { headers });
             if (resp.data?.status === "success" && resp.data?.graph) {
                 setGraphData(resp.data.graph);
                 if (toast) toast(resp.data.message || "Investigation graph generated!");
+            } else {
+                setGraphError("Unexpected response format from relationship graph service.");
             }
         } catch (err) {
             console.error("Failed to generate graph:", err);
-            if (toast) toast("Failed to generate graph: " + (err.response?.data?.detail || err.message));
+            const msg = err.response?.data?.detail || err.message || "Failed to connect to Relationship Graph API.";
+            setGraphError(msg);
+            if (toast) toast("Failed to generate graph: " + msg);
         } finally {
             setLoading(false);
         }
@@ -6273,18 +5549,21 @@ function GraphModule({ app, session, toast }) {
         if (!relationshipId) return;
         setReviewing(true);
         try {
+            const token = localStorage.getItem("crimeverse_token");
+            const headers = token ? { Authorization: `Bearer ${token}` } : {};
             const resp = await axios.post(`${API_BASE}/relationship-graph/relationships/${relationshipId}/review`, {
                 action: action,
                 review_notes: reviewNotes || `Reviewed as ${action} by officer`,
                 reviewed_by: session?.full_name || session?.username || "Investigating Officer"
-            });
+            }, { headers });
             if (resp.data?.status === "success") {
                 if (toast) toast(resp.data.message);
-                // Update local edge state
                 if (graphData) {
-                    const updatedEdges = graphData.edges.map(e => e.id === relationshipId ? {
+                    const updatedTier = resp.data.verification_status === "Verified" ? "Confirmed" : "AI-Extracted";
+                    const updatedEdges = (graphData.edges || []).map(e => e.id === relationshipId ? {
                         ...e,
                         verification_status: resp.data.verification_status,
+                        relationship_tier: updatedTier,
                         review_notes: reviewNotes,
                         reviewed_by: resp.data.reviewed_by
                     } : e);
@@ -6293,6 +5572,7 @@ function GraphModule({ app, session, toast }) {
                         setSelectedEdge({
                             ...selectedEdge,
                             verification_status: resp.data.verification_status,
+                            relationship_tier: updatedTier,
                             review_notes: reviewNotes,
                             reviewed_by: resp.data.reviewed_by
                         });
@@ -6316,18 +5596,28 @@ function GraphModule({ app, session, toast }) {
         setScopeMode("custom");
         setSelectedCases(prev => prev.includes(caseId) ? prev.filter(id => id !== caseId) : [...prev, caseId]);
     }
+    function togglePersonSelection(personId) {
+        setScopeMode("custom");
+        setSelectedPersons(prev => prev.includes(personId) ? prev.filter(id => id !== personId) : [...prev, personId]);
+    }
 
     function handleSelectAll() {
         setScopeMode("all");
         setSelectedFirs(firs.map(f => f.id));
         setSelectedCases(cases.map(c => c.id));
+        setSelectedPersons([]);
     }
 
     function handleClearSelection() {
         setScopeMode("custom");
         setSelectedFirs([]);
         setSelectedCases([]);
+        setSelectedPersons([]);
+        setFilterRelType("All");
+        setStartDate("");
+        setEndDate("");
         setGraphData(null);
+        setGraphError("");
     }
 
     // Compute Graph Layout (Force / Radial Coordinates)
@@ -6523,15 +5813,15 @@ function GraphModule({ app, session, toast }) {
                 </div>
 
                 {/* Multiselect Filter Controls */}
-                <div className="grid grid-cols-1 md:grid-cols-4 gap-3 mb-3">
-                    <div>
-                        <label className="text-[10.5px] font-medium block mb-1" style={{ color: T.inkSoft }}>Search Cases or FIRs</label>
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-7 gap-2.5 mb-3">
+                    <div className="lg:col-span-1">
+                        <label className="text-[10.5px] font-medium block mb-1" style={{ color: T.inkSoft }}>Search Scope</label>
                         <div className="relative">
                             <Search size={13} className="absolute left-2.5 top-2.5 text-slate-400" />
                             <input
                                 type="text"
-                                style={{ ...inputStyle, paddingLeft: "26px" }}
-                                placeholder="Search by ID, title, keyword..."
+                                style={{ ...inputStyle, width: "100%", paddingLeft: "26px" }}
+                                placeholder="Case, FIR, person…"
                                 value={searchScope}
                                 onChange={e => setSearchScope(e.target.value)}
                             />
@@ -6540,8 +5830,8 @@ function GraphModule({ app, session, toast }) {
 
                     <div>
                         <label className="text-[10.5px] font-medium block mb-1" style={{ color: T.inkSoft }}>Police Station</label>
-                        <select style={inputStyle} value={filterStation} onChange={e => setFilterStation(e.target.value)}>
-                            <option value="All">All Jurisdictions / Stations</option>
+                        <select style={{ ...inputStyle, width: "100%" }} value={filterStation} onChange={e => setFilterStation(e.target.value)}>
+                            <option value="All">All Stations</option>
                             {[...new Set([...cases.map(c => c.station), ...firs.map(f => f.station)])].filter(Boolean).map(st => (
                                 <option key={st} value={st}>{st}</option>
                             ))}
@@ -6550,7 +5840,7 @@ function GraphModule({ app, session, toast }) {
 
                     <div>
                         <label className="text-[10.5px] font-medium block mb-1" style={{ color: T.inkSoft }}>Crime Category</label>
-                        <select style={inputStyle} value={filterCategory} onChange={e => setFilterCategory(e.target.value)}>
+                        <select style={{ ...inputStyle, width: "100%" }} value={filterCategory} onChange={e => setFilterCategory(e.target.value)}>
                             <option value="All">All Categories</option>
                             {CATEGORIES.map(c => <option key={c} value={c}>{c}</option>)}
                         </select>
@@ -6558,63 +5848,137 @@ function GraphModule({ app, session, toast }) {
 
                     <div>
                         <label className="text-[10.5px] font-medium block mb-1" style={{ color: T.inkSoft }}>Case / FIR Status</label>
-                        <select style={inputStyle} value={filterStatus} onChange={e => setFilterStatus(e.target.value)}>
+                        <select style={{ ...inputStyle, width: "100%" }} value={filterStatus} onChange={e => setFilterStatus(e.target.value)}>
                             <option value="All">All Statuses</option>
                             {CASE_STATUSES.map(s => <option key={s} value={s}>{s}</option>)}
                         </select>
+                    </div>
+
+                    <div>
+                        <label className="text-[10.5px] font-medium block mb-1" style={{ color: T.inkSoft }}>Relationship Type / Tier</label>
+                        <select style={{ ...inputStyle, width: "100%" }} value={filterRelType} onChange={e => setFilterRelType(e.target.value)}>
+                            <option value="All">All Relationships</option>
+                            <option value="Confirmed">Confirmed (Evidence/Docket)</option>
+                            <option value="Alleged">Alleged (Statement/Report)</option>
+                            <option value="AI-Extracted">AI-Extracted (Unverified)</option>
+                            <option value="Suspect">Suspect Links</option>
+                            <option value="Victim">Victim Links</option>
+                            <option value="Witness">Witness Links</option>
+                            <option value="Evidence">Evidence Links</option>
+                        </select>
+                    </div>
+
+                    <div>
+                        <label className="text-[10.5px] font-medium block mb-1" style={{ color: T.inkSoft }}>From Date</label>
+                        <input type="date" style={{ ...inputStyle, width: "100%" }} value={startDate} onChange={e => setStartDate(e.target.value)} />
+                    </div>
+
+                    <div>
+                        <label className="text-[10.5px] font-medium block mb-1" style={{ color: T.inkSoft }}>To Date</label>
+                        <input type="date" style={{ ...inputStyle, width: "100%" }} value={endDate} onChange={e => setEndDate(e.target.value)} />
                     </div>
                 </div>
 
                 {/* Searchable Chips / Picker Lists */}
                 <div className="flex flex-col gap-2">
                     <div className="text-[11px] font-medium" style={{ color: T.inkSoft }}>
-                        Quick Select Investigation Cases:
+                        Select Investigation Cases ({cases.length} loaded):
                     </div>
                     <div className="flex flex-wrap gap-1.5 max-h-24 overflow-y-auto p-1.5 rounded-lg" style={{ background: T.bg2, border: `1px solid ${T.border}` }}>
-                        {cases.filter(c => !searchScope || (c.id + c.title + c.station).toLowerCase().includes(searchScope.toLowerCase())).map(c => {
-                            const isSelected = scopeMode === "all" || selectedCases.includes(c.id);
-                            return (
-                                <button
-                                    key={c.id}
-                                    onClick={() => toggleCaseSelection(c.id)}
-                                    className="px-2 py-1 rounded text-[11px] font-medium flex items-center gap-1.5 transition-colors"
-                                    style={{
-                                        background: isSelected ? "#2563EB" : T.bg,
-                                        color: isSelected ? "#fff" : T.ink,
-                                        border: `1px solid ${isSelected ? "#1D4ED8" : T.border}`
-                                    }}
-                                >
-                                    <span>{c.id}: {c.title?.slice(0, 22) || "Case"}</span>
-                                    {isSelected && <span className="opacity-75">✓</span>}
-                                </button>
-                            );
-                        })}
+                        {cases.length === 0 ? (
+                            <span className="text-[11px] text-slate-400 px-2 py-1">No investigation cases recorded in database yet.</span>
+                        ) : (
+                            cases.filter(c => !searchScope || (c.id + (c.title || "") + (c.station || "")).toLowerCase().includes(searchScope.toLowerCase())).map(c => {
+                                const isSelected = scopeMode === "all" || selectedCases.includes(c.id);
+                                return (
+                                    <button
+                                        key={c.id}
+                                        type="button"
+                                        onClick={() => toggleCaseSelection(c.id)}
+                                        className="px-2 py-1 rounded text-[11px] font-medium flex items-center gap-1.5 transition-colors cursor-pointer"
+                                        style={{
+                                            background: isSelected ? "#2563EB" : T.bg,
+                                            color: isSelected ? "#fff" : T.ink,
+                                            border: `1px solid ${isSelected ? "#1D4ED8" : T.border}`
+                                        }}
+                                    >
+                                        <span>{c.id}: {c.title?.slice(0, 22) || "Case"}</span>
+                                        {isSelected && <span className="opacity-75">✓</span>}
+                                    </button>
+                                );
+                            })
+                        )}
                     </div>
 
                     <div className="text-[11px] font-medium mt-1" style={{ color: T.inkSoft }}>
-                        Quick Select Statutory FIR Records:
+                        Select Individual People ({personsList.length} loaded):
                     </div>
                     <div className="flex flex-wrap gap-1.5 max-h-24 overflow-y-auto p-1.5 rounded-lg" style={{ background: T.bg2, border: `1px solid ${T.border}` }}>
-                        {firs.filter(f => !searchScope || (f.id + (f.fir_number || "") + f.category).toLowerCase().includes(searchScope.toLowerCase())).map(f => {
-                            const isSelected = scopeMode === "all" || selectedFirs.includes(f.id);
-                            return (
-                                <button
-                                    key={f.id}
-                                    onClick={() => toggleFirSelection(f.id)}
-                                    className="px-2 py-1 rounded text-[11px] font-medium flex items-center gap-1.5 transition-colors"
-                                    style={{
-                                        background: isSelected ? "#4F46E5" : T.bg,
-                                        color: isSelected ? "#fff" : T.ink,
-                                        border: `1px solid ${isSelected ? "#3730A3" : T.border}`
-                                    }}
-                                >
-                                    <span>{f.fir_number || f.id} ({f.category})</span>
-                                    {isSelected && <span className="opacity-75">✓</span>}
-                                </button>
-                            );
-                        })}
+                        {personsList.length === 0 ? (
+                            <span className="text-[11px] text-slate-400 px-2 py-1">No person profiles recorded yet.</span>
+                        ) : (
+                            personsList.filter(p => !searchScope || (p.full_name || p.id).toLowerCase().includes(searchScope.toLowerCase())).slice(0, 40).map(p => {
+                                const isSelected = selectedPersons.includes(p.id);
+                                return (
+                                    <button
+                                        key={p.id}
+                                        type="button"
+                                        onClick={() => togglePersonSelection(p.id)}
+                                        className="px-2 py-1 rounded text-[11px] font-medium flex items-center gap-1.5 transition-colors cursor-pointer"
+                                        style={{
+                                            background: isSelected ? "#0D9488" : T.bg,
+                                            color: isSelected ? "#fff" : T.ink,
+                                            border: `1px solid ${isSelected ? "#0F766E" : T.border}`
+                                        }}
+                                    >
+                                        <span>{p.full_name} ({p.classification || (p.roles || []).join(", ") || "Person"})</span>
+                                        {isSelected && <span className="opacity-75">✓</span>}
+                                    </button>
+                                );
+                            })
+                        )}
+                    </div>
+
+                    <div className="text-[11px] font-medium mt-1" style={{ color: T.inkSoft }}>
+                        Select Statutory FIR Records ({firs.length} loaded):
+                    </div>
+                    <div className="flex flex-wrap gap-1.5 max-h-24 overflow-y-auto p-1.5 rounded-lg" style={{ background: T.bg2, border: `1px solid ${T.border}` }}>
+                        {firs.length === 0 ? (
+                            <span className="text-[11px] text-slate-400 px-2 py-1">No FIR records filed yet.</span>
+                        ) : (
+                            firs.filter(f => !searchScope || (f.id + (f.fir_number || "") + (f.category || "")).toLowerCase().includes(searchScope.toLowerCase())).map(f => {
+                                const isSelected = scopeMode === "all" || selectedFirs.includes(f.id);
+                                return (
+                                    <button
+                                        key={f.id}
+                                        type="button"
+                                        onClick={() => toggleFirSelection(f.id)}
+                                        className="px-2 py-1 rounded text-[11px] font-medium flex items-center gap-1.5 transition-colors cursor-pointer"
+                                        style={{
+                                            background: isSelected ? "#4F46E5" : T.bg,
+                                            color: isSelected ? "#fff" : T.ink,
+                                            border: `1px solid ${isSelected ? "#3730A3" : T.border}`
+                                        }}
+                                    >
+                                        <span>{f.fir_number || f.id} ({f.category})</span>
+                                        {isSelected && <span className="opacity-75">✓</span>}
+                                    </button>
+                                );
+                            })
+                        )}
                     </div>
                 </div>
+
+                {/* Recoverable API Error Banner */}
+                {graphError && (
+                    <div className="mt-3 p-3 rounded-lg bg-rose-50 border border-rose-200 text-rose-700 text-xs flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-2">
+                            <AlertTriangle size={14} />
+                            <span>{graphError}</span>
+                        </div>
+                        <Btn variant="danger" icon={RefreshCcw} onClick={() => handleGenerateGraph(scopeMode)}>Retry</Btn>
+                    </div>
+                )}
 
                 {/* Active Scope Summary Banner */}
                 {graphData && (
@@ -6702,16 +6066,18 @@ function GraphModule({ app, session, toast }) {
                                         const p2 = nodePositions[e.target];
                                         if (!p1 || !p2) return null;
 
-                                        const isCandidate = e.verification_status !== "Verified";
+                                        const tier = e.relationship_tier || (e.verification_status !== "Verified" ? "AI-Extracted" : "Confirmed");
+                                        const isCandidate = tier === "AI-Extracted" || e.verification_status !== "Verified";
+                                        const isAlleged = tier === "Alleged";
                                         const isCrossCase = e.is_cross_case;
                                         const isSelected = selectedEdge?.id === e.id;
                                         const isHighlighted = selectedNode && (e.source === selectedNode.id || e.target === selectedNode.id);
                                         const isDimmed = selectedNode && !isHighlighted;
 
-                                        let strokeColor = isCandidate ? "#F59E0B" : (isCrossCase ? "#A855F7" : "#475569");
-                                        if (isSelected) strokeColor = "#38BDF8";
+                                        let strokeColor = isCandidate ? "#F59E0B" : (isAlleged ? "#38BDF8" : (isCrossCase ? "#A855F7" : "#475569"));
+                                        if (isSelected) strokeColor = "#22C55E";
                                         const strokeWidth = isSelected ? 3.5 : (isCrossCase ? 2.5 : 1.5);
-                                        const strokeDash = isCandidate ? "5,4" : "none";
+                                        const strokeDash = isCandidate ? "5,4" : (isAlleged ? "2,3" : "none");
 
                                         return (
                                             <g key={e.id} onClick={(ev) => { ev.stopPropagation(); setSelectedEdge(e); }} style={{ cursor: "pointer" }}>
@@ -6812,7 +6178,9 @@ function GraphModule({ app, session, toast }) {
                                     <div className="flex items-center gap-1.5"><span className="w-2.5 h-2.5 rounded-full bg-green-600"></span> Victim</div>
                                     <div className="flex items-center gap-1.5"><span className="w-2.5 h-2.5 rounded-full bg-sky-500"></span> Witness</div>
                                     <div className="flex items-center gap-1.5"><span className="w-2.5 h-2.5 rounded-full bg-teal-600"></span> Evidence</div>
-                                    <div className="flex items-center gap-1.5"><span className="w-2.5 h-2.5 rounded-full bg-amber-500 border border-dashed border-white"></span> AI Candidate</div>
+                                    <div className="flex items-center gap-1.5"><span className="w-4 h-0.5 bg-slate-400"></span> Confirmed Edge</div>
+                                    <div className="flex items-center gap-1.5"><span className="w-4 h-0.5 border-t-2 border-dotted border-sky-400"></span> Alleged (Statement/Report)</div>
+                                    <div className="flex items-center gap-1.5"><span className="w-4 h-0.5 border-t-2 border-dashed border-amber-400"></span> AI-Extracted (Verify)</div>
                                     <div className="flex items-center gap-1.5"><span className="w-2.5 h-2.5 rounded-full bg-purple-500"></span> Cross-Case Bridge</div>
                                 </div>
                             </div>
@@ -7151,281 +6519,8 @@ function GraphModule({ app, session, toast }) {
 // ---------------------------------------------------------------------------
 // MODULE 1: GIS CRIME MAP & JURISDICTIONAL DENSITY
 // ---------------------------------------------------------------------------
-function GISMapView({ counts, active, setActive, max, points, unlocatedCount }) {
-    const W = 520, H = 500;
-    const geocoded = counts.map(c => {
-        const g = geocodeRegion(c.region);
-        return g ? { ...c, ...g } : null;
-    }).filter(Boolean);
-
-    const latLines = [10, 15, 20, 25, 30, 35];
-    const lonLines = [70, 75, 80, 85, 90, 95];
-
-    // India Outline SVG Path for realistic cartographic boundaries
-    const indiaOutlinePath = "M 195,58 L 220,50 L 250,75 L 260,110 L 245,135 L 285,150 L 340,165 L 390,175 L 430,160 L 460,180 L 450,210 L 400,215 L 350,230 L 310,260 L 290,320 L 260,370 L 235,420 L 225,455 L 210,430 L 195,380 L 175,330 L 155,270 L 125,240 L 135,190 L 160,160 L 180,110 Z";
-
-    return (
-        <div className="flex flex-col gap-2">
-            <div className="relative rounded-xl overflow-hidden border border-slate-200 bg-slate-900 shadow-inner">
-                <svg viewBox={`0 0 ${W} ${H}`} width="100%" height="440" className="select-none">
-                    {/* Background Grid */}
-                    <rect x={0} y={0} width={W} height={H} fill="#0F172A" />
-
-                    {/* Coordinate Grid Lines */}
-                    {latLines.map(lat => {
-                        const { y } = projectToSVG(lat, INDIA_BOUNDS.lonMin, W, H);
-                        return (
-                            <g key={`lat${lat}`}>
-                                <line x1={0} y1={y} x2={W} y2={y} stroke="#1E293B" strokeDasharray="3,3" />
-                                <text x={6} y={y - 3} fontSize="8" fill="#64748B">{lat}°N</text>
-                            </g>
-                        );
-                    })}
-                    {lonLines.map(lon => {
-                        const { x } = projectToSVG(INDIA_BOUNDS.latMax, lon, W, H);
-                        return (
-                            <g key={`lon${lon}`}>
-                                <line x1={x} y1={0} x2={x} y2={H} stroke="#1E293B" strokeDasharray="3,3" />
-                                <text x={x + 3} y={14} fontSize="8" fill="#64748B">{lon}°E</text>
-                            </g>
-                        );
-                    })}
-
-                    {/* Stylized India Landmass Outline */}
-                    <path d={indiaOutlinePath} fill="#1E293B" stroke="#334155" strokeWidth="1.5" opacity="0.6" />
-
-                    {/* Regional Crime Density Heat Circles */}
-                    {geocoded.map((c, i) => {
-                        const { x, y } = projectToSVG(c.coords[0], c.coords[1], W, H);
-                        const intensity = max > 0 ? (c.count / max) : 0;
-                        const r = 8 + intensity * 24;
-                        const isActive = active === c.region;
-
-                        return (
-                            <g key={c.region + i} onClick={() => setActive(c.region)} style={{ cursor: "pointer" }}>
-                                {c.count > 0 && (
-                                    <circle cx={x} cy={y} r={r} fill="#EF4444" opacity={0.25 + intensity * 0.45}>
-                                        <animate attributeName="r" values={`${r};${r + 4};${r}`} dur="3s" repeatCount="indefinite" />
-                                    </circle>
-                                )}
-                                <circle
-                                    cx={x} cy={y}
-                                    r={isActive ? 8 : 5}
-                                    fill={c.count > 0 ? "#DC2626" : "#64748B"}
-                                    stroke="#FFFFFF"
-                                    strokeWidth={isActive ? 2.5 : 1.5}
-                                />
-                                <text
-                                    x={x} y={y - (c.count > 0 ? r : 8) - 4}
-                                    textAnchor="middle"
-                                    fontSize="9.5"
-                                    fontWeight="600"
-                                    fill={isActive ? "#38BDF8" : "#E2E8F0"}
-                                >
-                                    {c.region.split(",")[0]}
-                                </text>
-                                <text
-                                    x={x} y={y + 16}
-                                    textAnchor="middle"
-                                    fontSize="8"
-                                    fill="#94A3B8"
-                                >
-                                    {c.count} FIRs
-                                </text>
-                            </g>
-                        );
-                    })}
-                </svg>
-
-                {/* Map Bottom Legend */}
-                <div className="absolute bottom-2 left-2 bg-slate-900/90 backdrop-blur p-2 rounded border border-slate-700 flex items-center gap-3 text-[10px] text-slate-300">
-                    <span className="flex items-center gap-1"><span className="w-2.5 h-2.5 rounded-full bg-red-600"></span> High Incident Density</span>
-                    <span className="flex items-center gap-1"><span className="w-2 h-2 rounded-full bg-slate-400"></span> Normal Location</span>
-                    <span className="text-slate-400">Precision: City / District Geocoding</span>
-                </div>
-            </div>
-
-            <div className="flex items-center justify-between text-[11px] text-slate-500 mt-1">
-                <span>Calculated strictly from statutory FIR incident records.</span>
-                {unlocatedCount > 0 && (
-                    <span className="text-amber-600 font-medium">⚠️ {unlocatedCount} record(s) excluded (location unknown / unrecorded).</span>
-                )}
-            </div>
-        </div>
-    );
-}
-
-function GISModule({ app, toast }) {
-    const { data, resolveRegion, go } = app;
-    const firs = Object.values(data?.firs || {});
-    const cases = Object.values(data?.cases || {});
-    const [newRegion, setNewRegion] = useState("");
-    const [view, setView] = useState("map");
-    const [active, setActive] = useState(null);
-    const [filterCategory, setFilterCategory] = useState("All");
-
-    // Filter FIRs
-    const filteredFirs = firs.filter(f => filterCategory === "All" || f.category === filterCategory);
-
-    // Compute regions
-    const regionNames = Array.from(new Set([
-        ...(data?.regions || []),
-        ...firs.map(f => f.district).filter(Boolean)
-    ]));
-
-    const counts = regionNames.map(rName => {
-        const count = filteredFirs.filter(f => (f.district || "").toLowerCase().includes(rName.toLowerCase()) || rName.toLowerCase().includes((f.district || "").toLowerCase())).length;
-        return { region: rName, count };
-    });
-
-    const max = Math.max(1, ...counts.map(c => c.count));
-
-    // Active region data
-    const activeFirs = active ? filteredFirs.filter(f => (f.district || "").toLowerCase().includes(active.toLowerCase()) || active.toLowerCase().includes((f.district || "").toLowerCase())) : [];
-    const activeCaseIds = new Set(activeFirs.map(f => f.case_id).filter(Boolean));
-
-    const unlocatedCount = filteredFirs.filter(f => !geocodeRegion(f.district || f.incident_location)).length;
-
-    return (
-        <div className="p-6 overflow-y-auto flex-1 flex flex-col gap-4" style={{ background: T.bg2 }}>
-            <SectionHeader
-                title="GIS Crime Map & Jurisdictional Density"
-                subtitle="Live geocoded incident density plotted by actual coordinates across Tamil Nadu, Karnataka and nationwide."
-                right={
-                    <div className="flex items-center gap-2">
-                        <select style={{ ...inputStyle, width: 140, height: 32, fontSize: 11 }} value={filterCategory} onChange={e => setFilterCategory(e.target.value)}>
-                            <option value="All">All Categories</option>
-                            {CATEGORIES.map(c => <option key={c} value={c}>{c}</option>)}
-                        </select>
-                        <div className="flex rounded-lg overflow-hidden border border-slate-300">
-                            <button onClick={() => setView("map")} className="px-2.5 py-1 text-[11px] font-medium" style={{ background: view === "map" ? T.primary : T.bg, color: view === "map" ? "#fff" : T.inkSoft }}>Map</button>
-                            <button onClick={() => setView("list")} className="px-2.5 py-1 text-[11px] font-medium" style={{ background: view === "list" ? T.primary : T.bg, color: view === "list" ? "#fff" : T.inkSoft }}>Grid</button>
-                        </div>
-                        <div style={{ width: 180 }}>
-                            <RegionPicker regions={regionNames} value={newRegion} onChange={setNewRegion} placeholder="Search / add region…" />
-                        </div>
-                        <Btn icon={Plus} onClick={async () => { if (newRegion.trim()) { await resolveRegion(newRegion); setNewRegion(""); } }}>Add</Btn>
-                    </div>
-                }
-            />
-
-            <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
-                {/* Left: Map or Grid View */}
-                <Card className="lg:col-span-7 p-5">
-                    {counts.length === 0 ? (
-                        <EmptyState label="No regions or FIR locations recorded yet." />
-                    ) : view === "map" ? (
-                        <GISMapView counts={counts} active={active} setActive={setActive} max={max} unlocatedCount={unlocatedCount} />
-                    ) : (
-                        <div className="grid grid-cols-2 md:grid-cols-3 gap-3 max-h-96 overflow-y-auto">
-                            {counts.map(c => {
-                                const intensity = max > 0 ? (c.count / max) : 0;
-                                const isSel = active === c.region;
-                                return (
-                                    <button
-                                        key={c.region}
-                                        onClick={() => setActive(c.region)}
-                                        className="p-3 rounded-lg border text-left flex flex-col justify-between h-20 transition-all"
-                                        style={{
-                                            background: isSel ? "#EFF6FF" : T.bg,
-                                            borderColor: isSel ? T.primary : T.border
-                                        }}
-                                    >
-                                        <div className="flex items-center justify-between">
-                                            <span className="text-[11.5px] font-bold text-slate-800 truncate">{c.region}</span>
-                                            <MapPin size={13} color={c.count > 0 ? T.danger : T.inkSoft} />
-                                        </div>
-                                        <div className="text-[10px] text-slate-500 font-medium">
-                                            {c.count} Incident{c.count === 1 ? "" : "s"}
-                                        </div>
-                                    </button>
-                                );
-                            })}
-                        </div>
-                    )}
-                </Card>
-
-                {/* Right: Selected Region Dossier */}
-                <Card className="lg:col-span-5 p-5 flex flex-col justify-between">
-                    <div>
-                        <div className="flex items-center justify-between mb-3 pb-2 border-b border-slate-200">
-                            <div>
-                                <h3 className="text-sm font-bold text-slate-800">
-                                    {active ? `Region Intelligence: ${active}` : "Select a Region"}
-                                </h3>
-                                <p className="text-[11px] text-slate-500">
-                                    {active ? `${activeFirs.length} incident(s) · ${activeCaseIds.size} associated case(s)` : "Click a region on the map or tile to inspect its crime breakdown."}
-                                </p>
-                            </div>
-                            {active && activeFirs.length > 0 && (
-                                <Btn
-                                    icon={FileSpreadsheet}
-                                    variant="ghost"
-                                    onClick={() => exportToExcel(`gis_firs_${active.replace(/\s+/g, '_')}`, activeFirs.map(f => ({ FIR: f.fir_number || f.id, Category: f.category, Status: f.status, Station: f.station, Filed: f.filed_date })), "FIRs")}
-                                >
-                                    Export
-                                </Btn>
-                            )}
-                        </div>
-
-                        {active ? (
-                            <div className="flex flex-col gap-3">
-                                {/* Metrics Cards */}
-                                <div className="grid grid-cols-2 gap-2 text-center text-xs">
-                                    <div className="p-2 rounded bg-slate-50 border border-slate-200">
-                                        <div className="text-[10px] text-slate-500 font-medium">Incident Count</div>
-                                        <div className="text-base font-bold text-red-600">{activeFirs.length}</div>
-                                    </div>
-                                    <div className="p-2 rounded bg-slate-50 border border-slate-200">
-                                        <div className="text-[10px] text-slate-500 font-medium">Investigation Cases</div>
-                                        <div className="text-base font-bold text-blue-600">{activeCaseIds.size}</div>
-                                    </div>
-                                </div>
-
-                                {/* Actual FIR Records Table */}
-                                <div className="text-[11.5px] font-semibold text-slate-700 mt-1">Associated FIR Records:</div>
-                                <div className="max-h-60 overflow-y-auto border border-slate-200 rounded-lg">
-                                    {activeFirs.length === 0 ? (
-                                        <div className="text-[11px] text-slate-400 p-4 text-center">No FIRs logged in this jurisdiction yet.</div>
-                                    ) : (
-                                        <table className="w-full text-left text-[11px]">
-                                            <thead className="bg-slate-50 text-slate-600 border-b border-slate-200">
-                                                <tr>
-                                                    <th className="p-2 font-medium">FIR Number</th>
-                                                    <th className="p-2 font-medium">Category</th>
-                                                    <th className="p-2 font-medium">Status</th>
-                                                    <th className="p-2 font-medium text-right">Action</th>
-                                                </tr>
-                                            </thead>
-                                            <tbody className="divide-y divide-slate-100">
-                                                {activeFirs.map(f => (
-                                                    <tr key={f.id} className="hover:bg-slate-50">
-                                                        <td className="p-2 font-mono font-medium text-blue-700">{f.fir_number || f.id}</td>
-                                                        <td className="p-2 text-slate-700">{f.category}</td>
-                                                        <td className="p-2"><Pill level={statusLevel(f.status)}>{f.status}</Pill></td>
-                                                        <td className="p-2 text-right">
-                                                            <button
-                                                                onClick={() => go ? go("fir") : null}
-                                                                className="text-blue-600 hover:underline font-medium text-[10.5px]"
-                                                            >
-                                                                Open →
-                                                            </button>
-                                                        </td>
-                                                    </tr>
-                                                ))}
-                                            </tbody>
-                                        </table>
-                                    )}
-                                </div>
-                            </div>
-                        ) : (
-                            <EmptyState label="Click any marker on the map to inspect its real database FIR records and jurisdictional breakdown." />
-                        )}
-                    </div>
-                </Card>
-            </div>
-        </div>
-    );
+function GISModule({ app, go, toast }) {
+    return <GISCrimeMapModule app={app} go={go} toast={toast} categories={CATEGORIES} />;
 }
 
 
@@ -8365,40 +7460,86 @@ function ReportsModule({ app }) {
 // SETTINGS
 // ---------------------------------------------------------------------------
 function UserManagementCard({ app, toast, session }) {
-    const { data, persist, addAudit } = app;
-    const users = Object.values(data.users).sort((a, b) => (a.created_at || "").localeCompare(b.created_at || ""));
+    const { data, reload } = app;
+    const users = Object.values(data.users).sort((a, b) => (b.created_at || "").localeCompare(a.created_at || ""));
+
+    const authHeaders = () => {
+        const token = localStorage.getItem("crimeverse_token");
+        return token
+            ? { "Content-Type": "application/json", "Authorization": `Bearer ${token}` }
+            : { "Content-Type": "application/json" };
+    };
+
     async function setRole(uid, role) {
         if (uid === session.user_id && role !== ROLES.ADMIN) { toast("You can't demote your own account — ask another Admin to do this."); return; }
-        await persist("users", (us) => ({ ...us, [uid]: { ...us[uid], role } }));
-        await addAudit("User role changed", `${data.users[uid]?.username} → ${role}`);
-        toast("Role updated");
+        try {
+            const resp = await fetch(`/api/auth/users/${uid}/role`, {
+                method: "PUT",
+                headers: authHeaders(),
+                body: JSON.stringify({ role }),
+            });
+            const payload = await resp.json().catch(() => ({}));
+            if (!resp.ok) { toast(payload.detail || "Role update failed"); return; }
+            reload && await reload();
+            toast(payload.message || "Role updated");
+        } catch {
+            toast("Unable to reach server to update role.");
+        }
     }
-    async function setActive(uid, active) {
+
+    async function setActive(uid, active, verification_status = null) {
         if (uid === session.user_id) { toast("You can't deactivate your own account."); return; }
-        await persist("users", (us) => ({ ...us, [uid]: { ...us[uid], active } }));
-        await addAudit(active ? "User reactivated" : "User deactivated", data.users[uid]?.username);
-        toast(active ? "Account reactivated" : "Account deactivated");
+        try {
+            const resp = await fetch(`/api/auth/users/${uid}/status`, {
+                method: "PUT",
+                headers: authHeaders(),
+                body: JSON.stringify({ active, verification_status }),
+            });
+            const payload = await resp.json().catch(() => ({}));
+            if (!resp.ok) { toast(payload.detail || "Account status update failed"); return; }
+            reload && await reload();
+            toast(payload.message || (active ? "Account approved/activated" : "Account updated"));
+        } catch {
+            toast("Unable to reach server to update account status.");
+        }
     }
+
+    const renderStatusPill = (r) => {
+        if (r.active !== false) return <Pill level="success">Active</Pill>;
+        if (r.verification_status === "Pending Verification") return <Pill level="warning">Pending Verification</Pill>;
+        if (r.verification_status === "Rejected") return <Pill level="danger">Rejected</Pill>;
+        return <Pill level="danger">Deactivated</Pill>;
+    };
+
     return (
         <Card className="p-5 mb-4">
-            <div className="flex items-center gap-2 mb-1"><UserCog size={14} style={{ color: T.primary }} /><div className="text-[12.5px] font-semibold" style={{ color: T.ink }}>User Management</div><Pill level="accent">Admin only</Pill></div>
-            <div className="text-[11.5px] mb-3" style={{ color: T.inkSoft }}>Promote, demote, or deactivate accounts. Deactivated users can no longer log in, but their historical records and audit entries are preserved.</div>
+            <div className="flex items-center gap-2 mb-1"><UserCog size={14} style={{ color: T.primary }} /><div className="text-[12.5px] font-semibold" style={{ color: T.ink }}>User Management & Officer Approvals</div><Pill level="accent">Admin only</Pill></div>
+            <div className="text-[11.5px] mb-3" style={{ color: T.inkSoft }}>Approve pending officer registrations, reject unverified requests, promote/demote roles, or deactivate accounts. All actions are recorded in the Audit Log.</div>
             <DataTable
                 emptyLabel="No accounts yet."
                 columns={[
-                    { key: "username", label: "Username" },
+                    { key: "username", label: "Username", render: r => (<div><div className="font-medium">{r.username}</div>{r.badge_number && <div className="text-[10px]" style={{ color: T.inkSoft }}>Badge {r.badge_number}</div>}</div>) },
                     { key: "station", label: "Station", render: r => r.station || "—" },
                     { key: "role", label: "Role", render: r => <Pill level={r.role === ROLES.ADMIN ? "accent" : "neutral"}>{r.role === ROLES.ADMIN ? "Admin" : "Officer"}</Pill> },
-                    { key: "active", label: "Status", render: r => <Pill level={r.active === false ? "danger" : "success"}>{r.active === false ? "Deactivated" : "Active"}</Pill> },
+                    { key: "active", label: "Status", render: renderStatusPill },
                     {
                         key: "actions", label: "Actions", render: r => (
-                            <div className="flex gap-1.5" onClick={e => e.stopPropagation()}>
-                                {r.role === ROLES.ADMIN
-                                    ? <Btn variant="ghost" onClick={() => setRole(r.id, ROLES.OFFICER)}>Demote to Officer</Btn>
-                                    : <Btn variant="ghost" onClick={() => setRole(r.id, ROLES.ADMIN)}>Promote to Admin</Btn>}
-                                {r.active === false
-                                    ? <Btn variant="ghost" icon={CheckCircle2} onClick={() => setActive(r.id, true)}>Reactivate</Btn>
-                                    : <Btn variant="danger" icon={Ban} onClick={() => setActive(r.id, false)}>Deactivate</Btn>}
+                            <div className="flex flex-wrap gap-1.5" onClick={e => e.stopPropagation()}>
+                                {r.active === false && r.verification_status === "Pending Verification" ? (
+                                    <>
+                                        <Btn variant="primary" icon={CheckCircle2} onClick={() => setActive(r.id, true, "Verified")}>Approve</Btn>
+                                        <Btn variant="danger" icon={Ban} onClick={() => setActive(r.id, false, "Rejected")}>Reject</Btn>
+                                    </>
+                                ) : (
+                                    <>
+                                        {r.role === ROLES.ADMIN
+                                            ? <Btn variant="ghost" onClick={() => setRole(r.id, ROLES.OFFICER)}>Demote to Officer</Btn>
+                                            : <Btn variant="ghost" onClick={() => setRole(r.id, ROLES.ADMIN)}>Promote to Admin</Btn>}
+                                        {r.active === false
+                                            ? <Btn variant="ghost" icon={CheckCircle2} onClick={() => setActive(r.id, true, "Verified")}>Reactivate</Btn>
+                                            : <Btn variant="danger" icon={Ban} onClick={() => setActive(r.id, false, "Deactivated")}>Deactivate</Btn>}
+                                    </>
+                                )}
                             </div>
                         )
                     },
@@ -8633,9 +7774,39 @@ function TopBar({ title, toast, session, onLogout }) {
 // ---------------------------------------------------------------------------
 export default function App() {
     const [collapsed, setCollapsed] = useState(false);
-    const [activeKey, setActiveKey] = useState("dashboard");
+    const resolveKeyFromPath = (path) => {
+        const p = (path || "").toLowerCase();
+        if (p === "/crime-analytics" || p.startsWith("/crime-analytics/")) return "analytics";
+        if (p === "/relationship-graph" || p.startsWith("/relationship-graph/")) return "graph";
+        return "dashboard";
+    };
+    const [activeKey, setActiveKey] = useState(() =>
+        typeof window !== "undefined" ? resolveKeyFromPath(window.location.pathname) : "dashboard"
+    );
     const [toastMsg, setToastMsg] = useState(null);
     const [session, setSession] = useState(null);
+
+    const navigateModule = (nextKey) => {
+        setActiveKey(nextKey);
+        if (typeof window !== "undefined") {
+            const pathMap = { analytics: "/crime-analytics", graph: "/relationship-graph" };
+            const target = pathMap[nextKey] || "/";
+            if (window.location.pathname.toLowerCase() !== target) {
+                window.history.pushState(null, "", target);
+            }
+        }
+    };
+
+    useEffect(() => {
+        const onPopState = () => {
+            const p = window.location.pathname.toLowerCase();
+            if (p === "/crime-analytics") setActiveKey("analytics");
+            else if (p === "/relationship-graph") setActiveKey("graph");
+            else if (p === "/") setActiveKey("dashboard");
+        };
+        window.addEventListener("popstate", onPopState);
+        return () => window.removeEventListener("popstate", onPopState);
+    }, []);
 
     const isAuthPath = () => {
         if (typeof window === "undefined") return false;
@@ -8720,6 +7891,7 @@ export default function App() {
                 setSession(s);
                 setExplicitAuth(false);
                 if (typeof window !== "undefined") window.history.replaceState(null, "", "/");
+                app.reload && app.reload();
             }}
             toast={toast}
             existingSession={session}
@@ -8728,6 +7900,13 @@ export default function App() {
                 if (typeof window !== "undefined") window.history.replaceState(null, "", "/");
             }}
             onLogout={handleLogout}
+            RegionPickerComponent={RegionPicker}
+            ModalComponent={Modal}
+            FieldComponent={Field}
+            BtnComponent={Btn}
+            themeTokens={T}
+            inputStyleObj={inputStyle}
+            rolesConst={ROLES}
         />
     );
 
@@ -8741,9 +7920,9 @@ export default function App() {
         body = <PeopleIntelligenceModule app={app} toast={toast} session={session} go={setActiveKey} initialSubTab={initSub} />;
     }
     else if (activeKey === "officers") body = <PeopleModule role="officer" title="Officers" app={app} toast={toast} />;
-    else if (activeKey === "analytics") body = <AnalyticsModule app={app} />;
-    else if (activeKey === "graph") body = <GraphModule app={app} session={session} toast={toast} />;
-    else if (activeKey === "gis") body = <GISModule app={app} />;
+    else if (activeKey === "analytics") body = <ModuleErrorBoundary moduleName="Crime Analytics"><AnalyticsModule app={app} /></ModuleErrorBoundary>;
+    else if (activeKey === "graph") body = <ModuleErrorBoundary moduleName="Relationship Graph"><GraphModule app={app} session={session} toast={toast} /></ModuleErrorBoundary>;
+    else if (activeKey === "gis") body = <GISModule app={app} go={navigateModule} toast={toast} />;
     else if (activeKey === "finance") body = <FinancialModule app={app} toast={toast} />;
     else if (activeKey === "evidence") body = <EvidenceModule app={app} toast={toast} session={session} />;
     else if (activeKey === "reports") body = <ReportsModule app={app} />;
@@ -8754,7 +7933,7 @@ export default function App() {
     return (
         <div className="flex w-full min-h-screen h-screen overflow-hidden" style={{ fontFamily: "'Inter', system-ui, sans-serif", background: T.bg }}>
             <style>{`@media print { .cv-no-print { display: none !important; } .cv-print-area { overflow: visible !important; height: auto !important; } }`}</style>
-            <Sidebar collapsed={collapsed} setCollapsed={setCollapsed} activeKey={activeKey} setActiveKey={setActiveKey} session={session} />
+            <Sidebar collapsed={collapsed} setCollapsed={setCollapsed} activeKey={activeKey} setActiveKey={navigateModule} session={session} />
             <div className="flex-1 flex flex-col overflow-hidden">
                 <div className="cv-no-print shrink-0">
                     <TopBar title={titles[activeKey]} toast={toast} session={session} onLogout={handleLogout} />

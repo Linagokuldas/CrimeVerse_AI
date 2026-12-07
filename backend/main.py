@@ -2,7 +2,7 @@ from fastapi import FastAPI, Depends, HTTPException, Request, Response, UploadFi
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy.orm import Session
 from sqlalchemy import func
-from typing import Optional, List, Dict, Any
+from typing import Optional, List, Dict, Any, Tuple
 import database, models, schemas
 from ml_services import ml_service
 import io, json, os, hashlib, shutil, re, secrets
@@ -15,6 +15,7 @@ from datetime import datetime, timedelta
 import uuid
 
 models.Base.metadata.create_all(bind=database.engine)
+database.ensure_gis_schema()
 
 app = FastAPI(title="Crimeverse AI API", version="0.1.0")
 
@@ -57,7 +58,16 @@ def get_all_data(db: Session = Depends(get_db)):
         return {c.key: getattr(obj, c.key) for c in obj.__table__.columns}
 
     persons   = {p.id: to_dict(p) for p in db.query(models.Person).all()}
-    users     = {u.id: to_dict(u) for u in db.query(models.User).all()}
+    users     = {}
+    for u in db.query(models.User).all():
+        ud = to_dict(u)
+        ud["password_hash"] = ""
+        linked_person = persons.get(u.person_id) if u.person_id else None
+        if linked_person and linked_person.get("verification_status"):
+            ud["verification_status"] = linked_person["verification_status"]
+        else:
+            ud["verification_status"] = "Verified" if u.active else "Deactivated"
+        users[u.id] = ud
     firs      = {f.id: to_dict(f) for f in db.query(models.FIR).all()}
     cases     = {c.id: to_dict(c) for c in db.query(models.Case).all()}
     evidence  = {e.id: to_dict(e) for e in db.query(models.Evidence).all()}
@@ -784,6 +794,19 @@ def create_fir(req: schemas.FIRCreateRequest, db: Session = Depends(get_db)):
 
     initial_inv_status = "Assigned" if req.officer_id else "Pending Assignment"
 
+    # Resolve/normalize optional GIS metadata when creating FIR (never invents GPS coords)
+    geo_res = gis_engine.resolve_location_hierarchy(
+        latitude=req.latitude,
+        longitude=req.longitude,
+        incident_location=req.incident_location,
+        locality=req.locality,
+        city=req.city,
+        district=district,
+        state=req.state,
+        station=station,
+        db=db,
+    )
+
     fir_obj = models.FIR(
         id=fir_id,
         fir_number=fir_num,
@@ -794,6 +817,14 @@ def create_fir(req: schemas.FIRCreateRequest, db: Session = Depends(get_db)):
         category=category,
         district=district,
         incident_location=req.incident_location or district,
+        state=req.state or (geo_res.get("state") if geo_res.get("is_plottable") else None),
+        city=req.city or geo_res.get("city"),
+        locality=req.locality or geo_res.get("locality"),
+        incident_time=req.incident_time,
+        latitude=req.latitude if gis_engine.is_valid_india_coord(req.latitude, req.longitude) else None,
+        longitude=req.longitude if gis_engine.is_valid_india_coord(req.latitude, req.longitude) else None,
+        geo_precision=geo_res.get("precision"),
+        geo_source=geo_res.get("source"),
         narrative=narrative,
         complainant_id=req.complainant_id,
         status=initial_inv_status,
@@ -2372,6 +2403,7 @@ def generate_relationship_graph(req: schemas.GraphScopeRequest, db: Session = De
             "graph": graph_data
         }
     except Exception as exc:
+        db.rollback()
         raise HTTPException(status_code=500, detail=f"Graph generation failed: {str(exc)}")
 
 
@@ -2610,92 +2642,530 @@ try:
 except ImportError:
     from backend import gis_engine
 
-@app.get("/api/gis/regions")
-def get_gis_regions(db: Session = Depends(get_db)):
-    """Retrieve all mapped regions with crime statistics and precision information."""
-    analytics = gis_engine.compute_gis_crime_analytics(db)
+
+def _get_optional_gis_user(request: Optional[Request], db: Session) -> Optional[models.User]:
+    if request is None:
+        return None
+    raw_token = extract_session_token(request)
+    if not raw_token:
+        return None
+    token_hash = hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
+    sess = db.query(models.UserSession).filter(
+        models.UserSession.session_token_hash == token_hash,
+        models.UserSession.revoked == False,
+    ).first()
+    if not sess:
+        return None
+    exp = sess.expires_at
+    now = datetime.utcnow()
+    if exp:
+        if hasattr(exp, "tzinfo") and exp.tzinfo is not None:
+            if exp < datetime.now(exp.tzinfo):
+                return None
+        elif exp < now:
+            return None
+    user = db.query(models.User).filter(models.User.id == sess.user_id, models.User.active == True).first()
+    return user
+
+
+def _gis_mask_flag(request: Optional[Request], db: Session) -> Tuple[bool, Optional[models.User]]:
+    user = _get_optional_gis_user(request, db)
+    if not user:
+        return (True, None)
+    role = (user.role or "").strip().lower()
+    return (role not in ("admin", "officer"), user)
+
+
+def _validate_gis_filters(
+    state: Optional[str] = None,
+    district: Optional[str] = None,
+    city: Optional[str] = None,
+    category: Optional[str] = None,
+    status: Optional[str] = None,
+    fir_status: Optional[str] = None,
+    investigation_status: Optional[str] = None,
+    police_station: Optional[str] = None,
+    station: Optional[str] = None,
+    start_date: Optional[str] = None,
+    end_date: Optional[str] = None,
+    precision: Optional[str] = None,
+    bbox: Optional[str] = None,
+) -> Dict[str, Any]:
+    date_re = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+    if start_date and not date_re.match(start_date.strip()):
+        raise HTTPException(status_code=400, detail="Invalid start_date format. Expected YYYY-MM-DD.")
+    if end_date and not date_re.match(end_date.strip()):
+        raise HTTPException(status_code=400, detail="Invalid end_date format. Expected YYYY-MM-DD.")
+    if start_date and end_date and start_date.strip() > end_date.strip():
+        raise HTTPException(status_code=400, detail="start_date cannot be after end_date.")
+    return {
+        "state": state,
+        "district": district,
+        "city": city,
+        "category": category,
+        "status": status,
+        "fir_status": fir_status,
+        "investigation_status": investigation_status,
+        "police_station": police_station or station,
+        "start_date": start_date,
+        "end_date": end_date,
+        "precision": precision,
+        "bbox": bbox,
+    }
+
+
+def _compute_gis_safe(db: Session, filters: Dict[str, Any], mask_sensitive: bool) -> Dict[str, Any]:
+    try:
+        return gis_engine.compute_gis_crime_analytics(db, filters=filters, mask_sensitive=mask_sensitive)
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"GIS analytics query error: {exc}")
+
+
+@app.get("/api/gis/incidents")
+def get_gis_incidents(
+    request: Request,
+    state: Optional[str] = None,
+    district: Optional[str] = None,
+    city: Optional[str] = None,
+    category: Optional[str] = None,
+    status: Optional[str] = None,
+    fir_status: Optional[str] = None,
+    investigation_status: Optional[str] = None,
+    police_station: Optional[str] = None,
+    station: Optional[str] = None,
+    start_date: Optional[str] = None,
+    end_date: Optional[str] = None,
+    precision: Optional[str] = None,
+    bbox: Optional[str] = None,
+    page: int = Query(1, ge=1),
+    page_size: int = Query(100, ge=1, le=500),
+    db: Session = Depends(get_db),
+):
+    """Filtered, paginated geospatial FIR incidents (auto-masks street precision for unauthorized viewers)."""
+    mask, _ = _gis_mask_flag(request, db)
+    filters = _validate_gis_filters(
+        state=state, district=district, city=city, category=category, status=status,
+        fir_status=fir_status, investigation_status=investigation_status,
+        police_station=police_station, station=station, start_date=start_date,
+        end_date=end_date, precision=precision, bbox=bbox,
+    )
+    analytics = _compute_gis_safe(db, filters, mask_sensitive=mask)
+    pts = analytics["crime_points"]
+    total = len(pts)
+    start_idx = (page - 1) * page_size
+    end_idx = start_idx + page_size
     return {
         "status": "success",
+        "masked": mask,
+        "page": page,
+        "page_size": page_size,
+        "total": total,
+        "incidents": pts[start_idx:end_idx],
+        "unmapped_records": analytics["unmapped_records"],
+        "summary": analytics["summary"],
+        "attribution": analytics["attribution"],
+    }
+
+
+@app.get("/api/gis/summary")
+def get_gis_summary(
+    request: Request,
+    state: Optional[str] = None,
+    district: Optional[str] = None,
+    city: Optional[str] = None,
+    category: Optional[str] = None,
+    status: Optional[str] = None,
+    fir_status: Optional[str] = None,
+    investigation_status: Optional[str] = None,
+    police_station: Optional[str] = None,
+    station: Optional[str] = None,
+    start_date: Optional[str] = None,
+    end_date: Optional[str] = None,
+    precision: Optional[str] = None,
+    db: Session = Depends(get_db),
+):
+    """KPI summary, breakdowns, and dropdown filter options from live FIR & Case tables."""
+    mask, _ = _gis_mask_flag(request, db)
+    filters = _validate_gis_filters(
+        state=state, district=district, city=city, category=category, status=status,
+        fir_status=fir_status, investigation_status=investigation_status,
+        police_station=police_station, station=station, start_date=start_date,
+        end_date=end_date, precision=precision,
+    )
+    analytics = _compute_gis_safe(db, filters, mask_sensitive=mask)
+    return {
+        "status": "success",
+        "masked": mask,
+        "summary": analytics["summary"],
+        "filter_options": analytics["filter_options"],
+        "category_distribution": analytics["category_distribution"],
+        "investigation_status_distribution": analytics["investigation_status_distribution"],
+        "monthly_trends": analytics["monthly_trends"],
+        "disclaimer": analytics["disclaimer"],
+        "attribution": analytics["attribution"],
+    }
+
+
+@app.get("/api/gis/regions")
+def get_gis_regions(
+    request: Request,
+    state: Optional[str] = None,
+    district: Optional[str] = None,
+    city: Optional[str] = None,
+    category: Optional[str] = None,
+    status: Optional[str] = None,
+    police_station: Optional[str] = None,
+    station: Optional[str] = None,
+    start_date: Optional[str] = None,
+    end_date: Optional[str] = None,
+    precision: Optional[str] = None,
+    db: Session = Depends(get_db),
+):
+    """Retrieve mapped region aggregates with crime counts, case counts, and density tiers."""
+    mask, _ = _gis_mask_flag(request, db)
+    filters = _validate_gis_filters(
+        state=state, district=district, city=city, category=category, status=status,
+        police_station=police_station, station=station, start_date=start_date,
+        end_date=end_date, precision=precision,
+    )
+    analytics = _compute_gis_safe(db, filters, mask_sensitive=mask)
+    return {
+        "status": "success",
+        "masked": mask,
         "total_regions": len(analytics["regions"]),
         "regions": analytics["regions"],
-        "summary": analytics["summary"]
+        "summary": analytics["summary"],
+        "attribution": analytics["attribution"],
     }
+
+
+@app.get("/api/gis/states")
+def get_gis_states(
+    request: Request,
+    category: Optional[str] = None,
+    status: Optional[str] = None,
+    start_date: Optional[str] = None,
+    end_date: Optional[str] = None,
+    db: Session = Depends(get_db),
+):
+    """State-level crime aggregates derived strictly from database FIRs."""
+    mask, _ = _gis_mask_flag(request, db)
+    filters = _validate_gis_filters(category=category, status=status, start_date=start_date, end_date=end_date)
+    analytics = _compute_gis_safe(db, filters, mask_sensitive=mask)
+    return {
+        "status": "success",
+        "total_states": len(analytics["states"]),
+        "states": analytics["states"],
+        "summary": analytics["summary"],
+        "attribution": analytics["attribution"],
+    }
+
+
+@app.get("/api/gis/districts")
+def get_gis_districts(
+    request: Request,
+    state: Optional[str] = None,
+    category: Optional[str] = None,
+    status: Optional[str] = None,
+    start_date: Optional[str] = None,
+    end_date: Optional[str] = None,
+    db: Session = Depends(get_db),
+):
+    """District-level crime aggregates derived strictly from database FIRs."""
+    mask, _ = _gis_mask_flag(request, db)
+    filters = _validate_gis_filters(state=state, category=category, status=status, start_date=start_date, end_date=end_date)
+    analytics = _compute_gis_safe(db, filters, mask_sensitive=mask)
+    return {
+        "status": "success",
+        "total_districts": len(analytics["districts"]),
+        "districts": analytics["districts"],
+        "summary": analytics["summary"],
+        "attribution": analytics["attribution"],
+    }
+
+
+@app.get("/api/gis/region/{region_id}")
+@app.get("/api/gis/region/{region_id}/summary")
+def get_gis_region_detail(
+    region_id: str,
+    request: Request,
+    page: int = Query(1, ge=1),
+    page_size: int = Query(25, ge=1, le=200),
+    category: Optional[str] = None,
+    status: Optional[str] = None,
+    start_date: Optional[str] = None,
+    end_date: Optional[str] = None,
+    db: Session = Depends(get_db),
+):
+    """Detailed dossier and FIR table for a specific region ID, state name, or district name."""
+    mask, _ = _gis_mask_flag(request, db)
+    filters = _validate_gis_filters(category=category, status=status, start_date=start_date, end_date=end_date)
+    analytics = _compute_gis_safe(db, filters, mask_sensitive=mask)
+
+    q_low = region_id.strip().lower()
+    match = next(
+        (
+            r for r in analytics["regions"]
+            if r["region_id"].lower() == q_low
+            or r["region_name"].lower() == q_low
+            or (r.get("city") or "").lower() == q_low
+            or (r.get("district") or "").lower() == q_low
+            or (r.get("state") or "").lower() == q_low
+        ),
+        None,
+    )
+    if not match:
+        match = next(
+            (r for r in analytics["regions"] if q_low in r["region_name"].lower() or q_low in r["region_id"].lower()),
+            None,
+        )
+    if not match:
+        raise HTTPException(status_code=404, detail=f"Region '{region_id}' not found for current filters.")
+
+    matching_incidents = [pt for pt in analytics["crime_points"] if pt["fir_id"] in set(match["fir_ids"])]
+    start_idx = (page - 1) * page_size
+    return {
+        "status": "success",
+        "masked": mask,
+        "region": match,
+        "total_firs": len(matching_incidents),
+        "page": page,
+        "page_size": page_size,
+        "firs": matching_incidents[start_idx:start_idx + page_size],
+        "unmapped_count": analytics["summary"]["unmapped_locations"],
+    }
+
+
+@app.get("/api/gis/incident/{fir_id}")
+def get_gis_incident_detail(fir_id: str, request: Request, db: Session = Depends(get_db)):
+    """Retrieve complete GIS & FIR detail dossier for a single FIR ID or FIR number."""
+    mask, _ = _gis_mask_flag(request, db)
+    f = db.query(models.FIR).filter((models.FIR.id == fir_id) | (models.FIR.fir_number == fir_id)).first()
+    if not f:
+        raise HTTPException(status_code=404, detail=f"FIR '{fir_id}' not found.")
+
+    analytics = _compute_gis_safe(db, {}, mask_sensitive=mask)
+    inc = next((pt for pt in analytics["crime_points"] if pt["fir_id"] == f.id), None)
+    if not inc:
+        inc = next((ur for ur in analytics["unmapped_records"] if ur["fir_id"] == f.id), None)
+
+    fir_dict = {col.name: getattr(f, col.name) for col in f.__table__.columns}
+    if mask:
+        fir_dict["narrative"] = None
+        fir_dict["incident_location"] = None
+        fir_dict["locality"] = None
+        fir_dict["complainant_id"] = None
+
+    return {
+        "status": "success",
+        "masked": mask,
+        "fir": fir_dict,
+        "gis_resolution": inc,
+    }
+
+
+@app.get("/api/gis/boundaries/states")
+def get_gis_state_boundaries():
+    """Return simplified authoritative India state boundary GeoJSON with attribution."""
+    return gis_engine.get_boundaries_geojson(level="states")
+
+
+@app.get("/api/gis/boundaries/districts")
+def get_gis_district_boundaries(state: Optional[str] = None):
+    """Return simplified India district boundary GeoJSON (optionally filtered by state)."""
+    return gis_engine.get_boundaries_geojson(level="districts", state_filter=state)
+
+
+@app.post("/api/gis/geocode")
+def geocode_gis_location(req: schemas.GISGeocodeRequest, request: Request, db: Session = Depends(get_db)):
+    """Resolve and cache a geographic query without transmitting any victim/person PII."""
+    user = _get_optional_gis_user(request, db)
+    if not user:
+        raise HTTPException(status_code=401, detail="Authentication required for GIS geocoding.")
+
+    res = gis_engine.resolve_location_hierarchy(
+        incident_location=req.query,
+        locality=req.locality,
+        city=req.city,
+        district=req.district,
+        state=req.state,
+        db=db,
+        allow_live_nominatim=bool(req.allow_live_nominatim),
+    )
+
+    if req.fir_id and res["is_plottable"]:
+        f = db.query(models.FIR).filter(models.FIR.id == req.fir_id).first()
+        if f:
+            f.state = f.state or res.get("state")
+            f.city = f.city or res.get("city")
+            f.locality = f.locality or res.get("locality")
+            f.geo_precision = res.get("precision")
+            f.geo_source = res.get("source")
+            db.commit()
+
+    return {"status": "success", "resolution": res}
+
+
+@app.get("/api/gis/export")
+def export_gis_records(
+    request: Request,
+    state: Optional[str] = None,
+    district: Optional[str] = None,
+    city: Optional[str] = None,
+    category: Optional[str] = None,
+    status: Optional[str] = None,
+    police_station: Optional[str] = None,
+    start_date: Optional[str] = None,
+    end_date: Optional[str] = None,
+    db: Session = Depends(get_db),
+):
+    """Authorized GIS export endpoint with audit logging."""
+    current_user = _get_optional_gis_user(request, db)
+    if not current_user:
+        raise HTTPException(status_code=401, detail="Authentication credentials were not provided.")
+    filters = _validate_gis_filters(
+        state=state, district=district, city=city, category=category,
+        status=status, police_station=police_station, start_date=start_date, end_date=end_date,
+    )
+    role = (current_user.role or "").strip().lower()
+    mask = role not in ("admin", "officer")
+    analytics = _compute_gis_safe(db, filters, mask_sensitive=mask)
+
+    audit = models.AuditLog(
+        id=f"log_{uuid.uuid4().hex[:8]}",
+        at=datetime.utcnow().isoformat(),
+        action="GIS Crime Data Exported",
+        detail=f"User {current_user.username} ({current_user.role}) exported {analytics['summary']['total_firs']} GIS FIR record(s).",
+    )
+    db.add(audit)
+    db.commit()
+
+    return {
+        "status": "success",
+        "exported_by": current_user.username,
+        "summary": analytics["summary"],
+        "incidents": analytics["crime_points"],
+        "unmapped_records": analytics["unmapped_records"],
+        "attribution": analytics["attribution"],
+    }
+
 
 @app.get("/api/gis/crime-points")
 def get_gis_crime_points(
+    request: Request,
     category: Optional[str] = None,
     status: Optional[str] = None,
     station: Optional[str] = None,
-    db: Session = Depends(get_db)
+    state: Optional[str] = None,
+    district: Optional[str] = None,
+    city: Optional[str] = None,
+    start_date: Optional[str] = None,
+    end_date: Optional[str] = None,
+    db: Session = Depends(get_db),
 ):
-    """Retrieve geocoded crime points from actual database FIRs with precision levels."""
-    filters = {"category": category, "status": status, "station": station}
-    analytics = gis_engine.compute_gis_crime_analytics(db, filters=filters)
+    """Backward-compatible endpoint returning filtered geocoded crime points."""
+    mask, _ = _gis_mask_flag(request, db)
+    filters = _validate_gis_filters(
+        state=state, district=district, city=city, category=category,
+        status=status, station=station, start_date=start_date, end_date=end_date,
+    )
+    analytics = _compute_gis_safe(db, filters, mask_sensitive=mask)
     return {
         "status": "success",
+        "masked": mask,
         "total_points": len(analytics["crime_points"]),
-        "crime_points": analytics["crime_points"],
-        "unlocated_count": analytics["summary"]["unlocated_firs_count"]
+        "crime_points": [
+            {**pt, "lat": pt["latitude"], "lon": pt["longitude"]}
+            for pt in analytics["crime_points"]
+        ],
+        "unlocated_count": analytics["summary"]["unmapped_locations"],
     }
 
+
 @app.get("/api/gis/heatmap")
-def get_gis_heatmap(db: Session = Depends(get_db)):
-    """Generate crime density heatmap data using verified incident coordinates."""
-    analytics = gis_engine.compute_gis_crime_analytics(db)
+def get_gis_heatmap(
+    request: Request,
+    state: Optional[str] = None,
+    district: Optional[str] = None,
+    city: Optional[str] = None,
+    category: Optional[str] = None,
+    status: Optional[str] = None,
+    station: Optional[str] = None,
+    start_date: Optional[str] = None,
+    end_date: Optional[str] = None,
+    db: Session = Depends(get_db),
+):
+    """Generate crime density heatmap points dynamically from filtered DB records."""
+    mask, _ = _gis_mask_flag(request, db)
+    filters = _validate_gis_filters(
+        state=state, district=district, city=city, category=category,
+        status=status, station=station, start_date=start_date, end_date=end_date,
+    )
+    analytics = _compute_gis_safe(db, filters, mask_sensitive=mask)
     heatmap_data = [
-        {"lat": pt["lat"], "lon": pt["lon"], "weight": 1.0, "category": pt["category"]}
+        {
+            "lat": pt["latitude"],
+            "lon": pt["longitude"],
+            "weight": 1.0,
+            "category": pt["category"],
+            "precision": pt["precision"],
+        }
         for pt in analytics["crime_points"]
-        if pt.get("lat") and pt.get("lon")
+        if pt.get("latitude") is not None and pt.get("longitude") is not None
     ]
     return {
         "status": "success",
+        "masked": mask,
         "total_intensity_points": len(heatmap_data),
-        "heatmap": heatmap_data
+        "date_range": analytics["summary"]["date_range"],
+        "disclaimer": analytics["disclaimer"],
+        "heatmap": heatmap_data,
     }
 
-@app.get("/api/gis/region/{region_id}/summary")
-def get_gis_region_summary(region_id: str, db: Session = Depends(get_db)):
-    """Detailed summary of crime statistics for a specific region."""
-    analytics = gis_engine.compute_gis_crime_analytics(db)
-    match = next((r for r in analytics["regions"] if r["region_id"] == region_id or r["region_name"].lower() == region_id.lower()), None)
-    if not match:
-        # Fallback search by substring
-        match = next((r for r in analytics["regions"] if region_id.lower() in r["region_name"].lower()), None)
-    if not match:
-        raise HTTPException(status_code=404, detail=f"Region '{region_id}' not found in crime database.")
-    return {"status": "success", "region": match}
 
 @app.get("/api/gis/region/{region_id}/fir-records")
-def get_gis_region_firs(region_id: str, page: int = 1, page_size: int = 20, db: Session = Depends(get_db)):
-    """Retrieve actual database FIR records associated with a specific geographic region."""
-    analytics = gis_engine.compute_gis_crime_analytics(db)
-    match = next((r for r in analytics["regions"] if r["region_id"] == region_id or r["region_name"].lower() == region_id.lower()), None)
-    if not match:
-        match = next((r for r in analytics["regions"] if region_id.lower() in r["region_name"].lower()), None)
-    if not match:
-        return {"status": "success", "total": 0, "firs": []}
-
-    firs = db.query(models.FIR).filter(models.FIR.id.in_(match["fir_ids"])).offset((page - 1) * page_size).limit(page_size).all()
-    serialized = [{col.name: getattr(f, col.name) for col in f.__table__.columns} for f in firs]
+def get_gis_region_firs(region_id: str, request: Request, page: int = 1, page_size: int = 20, db: Session = Depends(get_db)):
+    """Backward-compatible region FIR list endpoint."""
+    res = get_gis_region_detail(region_id=region_id, request=request, page=page, page_size=page_size, db=db)
     return {
         "status": "success",
-        "region_name": match["region_name"],
-        "total": len(match["fir_ids"]),
+        "region_name": res["region"]["region_name"],
+        "total": res["total_firs"],
         "page": page,
         "page_size": page_size,
-        "firs": serialized
+        "firs": res["firs"],
     }
+
 
 @app.get("/api/gis/analytics")
 def get_gis_analytics(
+    request: Request,
+    state: Optional[str] = None,
+    district: Optional[str] = None,
+    city: Optional[str] = None,
     category: Optional[str] = None,
     status: Optional[str] = None,
+    fir_status: Optional[str] = None,
+    investigation_status: Optional[str] = None,
+    police_station: Optional[str] = None,
     station: Optional[str] = None,
-    db: Session = Depends(get_db)
+    start_date: Optional[str] = None,
+    end_date: Optional[str] = None,
+    precision: Optional[str] = None,
+    bbox: Optional[str] = None,
+    db: Session = Depends(get_db),
 ):
-    """Retrieve full jurisdictional GIS crime analytics, precision breakdowns, and unlocated records."""
-    filters = {"category": category, "status": status, "station": station}
-    return gis_engine.compute_gis_crime_analytics(db, filters=filters)
+    """Unified GIS crime analytics endpoint returning KPIs, regions, points, states, districts & unmapped records."""
+    mask, _ = _gis_mask_flag(request, db)
+    filters = _validate_gis_filters(
+        state=state, district=district, city=city, category=category, status=status,
+        fir_status=fir_status, investigation_status=investigation_status,
+        police_station=police_station, station=station, start_date=start_date,
+        end_date=end_date, precision=precision, bbox=bbox,
+    )
+    return _compute_gis_safe(db, filters, mask_sensitive=mask)
 
 
 # ===========================================================================
@@ -3425,7 +3895,7 @@ def register_officer(req: schemas.UserRegisterRequest, response: Response, db: S
     email = (req.email or "").strip().lower()
     if not email or not re.match(r'^[^@\s]+@[^@\s]+\.[^@\s]+$', email):
         raise HTTPException(status_code=400, detail="A valid official email address is required.")
-    existing_email = db.query(models.User).filter(models.User.email == email).first()
+    existing_email = db.query(models.User).filter(func.lower(models.User.email) == email).first()
     if existing_email:
         raise HTTPException(status_code=409, detail="An account with this email address already exists.")
 
@@ -3439,15 +3909,15 @@ def register_officer(req: schemas.UserRegisterRequest, response: Response, db: S
     if existing_user:
         raise HTTPException(status_code=409, detail="That username is already taken. Please choose another or log in.")
 
-    # 4. Validate badge number (if provided)
+    # 4. Validate badge number (case-insensitive uniqueness check)
     badge = (req.badge_number or "").strip()
     if badge:
-        existing_badge = db.query(models.User).filter(models.User.badge_number == badge).first()
+        existing_badge = db.query(models.User).filter(func.lower(models.User.badge_number) == badge.lower()).first()
         if existing_badge:
             raise HTTPException(status_code=409, detail=f"Badge number {badge} is already registered to another officer.")
 
     # 5. Validate passwords match
-    if req.confirm_password and req.password != req.confirm_password:
+    if req.confirm_password is not None and req.password != req.confirm_password:
         raise HTTPException(status_code=400, detail="Passwords do not match.")
 
     # 6. Validate password complexity
@@ -3455,15 +3925,18 @@ def register_officer(req: schemas.UserRegisterRequest, response: Response, db: S
     if not strength["is_valid"]:
         raise HTTPException(status_code=400, detail=strength["error_message"])
 
-    # 7. Station / Jurisdiction normalization
+    # 6b. Enforce mandatory badge number & station for official registration
+    if not badge or len(badge) < 3:
+        raise HTTPException(status_code=400, detail="Police badge number is required (minimum 3 characters).")
     station_str = (req.station or "").strip()
-    if station_str:
-        norm_name, norm_meta = gis_engine.normalize_location_string(station_str)
-        station_clean = norm_meta["name"] if norm_meta else station_str
-    else:
-        station_clean = "State Police HQ"
+    if not station_str or len(station_str) < 2:
+        raise HTTPException(status_code=400, detail="Station / Region jurisdiction is required.")
 
-    # 8. Create corresponding Person record
+    # 7. Station / Jurisdiction normalization
+    norm_name, norm_meta = gis_engine.normalize_location_string(station_str)
+    station_clean = norm_meta["name"] if norm_meta else station_str
+
+    # 8. Create corresponding Person record (always starts as Pending Verification until Admin approves)
     person_id = f"p_usr_{uuid.uuid4().hex[:8]}"
     now_iso = datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S")
     person = models.Person(
@@ -3475,7 +3948,7 @@ def register_officer(req: schemas.UserRegisterRequest, response: Response, db: S
         address=station_clean,
         roles=["officer"],
         classification="Other Relevant Person",
-        verification_status="Verified",
+        verification_status="Pending Verification",
         station=station_clean,
         created_at=now_iso
     )
@@ -3484,7 +3957,7 @@ def register_officer(req: schemas.UserRegisterRequest, response: Response, db: S
     # 9. Password Hashing with Argon2id
     argon2_hash = auth_security.hash_password(req.password)
 
-    # 10. Create User — Public registration STRICTLY creates an Officer (never Admin)
+    # 10. Create User — Public registration STRICTLY creates an unprivileged Officer pending verification
     user_id = f"u_{uuid.uuid4().hex[:8]}"
     new_user = models.User(
         id=user_id,
@@ -3499,48 +3972,27 @@ def register_officer(req: schemas.UserRegisterRequest, response: Response, db: S
         station=station_clean,
         station_region=station_clean,
         role="officer",  # NON-NEGOTIABLE: Public signup NEVER creates Admin
-        active=True,
+        active=False,    # Pending administrator verification before module access
         email_verified=False,
         failed_login_attempts=0,
         created_at=now_iso
     )
     db.add(new_user)
 
-    # 11. Establish Secure Session
-    raw_token, token_hash = auth_security.generate_session_token()
-    session_exp = auth_security.get_session_expiry(remember_me=False)
-    session_rec = models.UserSession(
-        id=f"sess_{uuid.uuid4().hex[:10]}",
-        user_id=user_id,
-        session_token_hash=token_hash,
-        expires_at=session_exp,
-        created_at=datetime.utcnow()
-    )
-    db.add(session_rec)
-
-    # 12. Audit Log
+    # 11. Audit Log (do NOT issue active intelligence session before Admin verification)
     audit = models.AuditLog(
         id=f"log_{uuid.uuid4().hex[:8]}",
         at=now_iso,
-        action="Officer Account Registered",
-        detail=f"Officer account {username} ({full_name}) registered with badge {badge or 'N/A'} at {station_clean}."
+        action="Officer Registration Submitted",
+        detail=f"Officer registration for {username} ({full_name}, Badge: {badge or 'N/A'}, Station: {station_clean}) created with status Pending Verification."
     )
     db.add(audit)
     db.commit()
 
-    # Set secure HttpOnly cookie
-    response.set_cookie(
-        key="crimeverse_session",
-        value=raw_token,
-        max_age=86400,
-        httponly=True,
-        samesite="lax",
-        secure=False
-    )
-
     return {
-        "status": "success",
-        "message": f"Officer account registered successfully for {full_name}.",
+        "status": "pending_verification",
+        "pending_verification": True,
+        "message": f"Registration submitted for {full_name}. Your officer account is Pending Verification by an administrator.",
         "user": {
             "id": user_id,
             "username": username,
@@ -3549,10 +4001,26 @@ def register_officer(req: schemas.UserRegisterRequest, response: Response, db: S
             "badge_number": badge,
             "station": station_clean,
             "role": "officer",
-            "active": True
-        },
-        "session_token": raw_token
+            "active": False,
+            "verification_status": "Pending Verification"
+        }
     }
+
+def _get_user_verification_status(db: Session, user: models.User) -> str:
+    if not user:
+        return "Deactivated"
+    if user.person_id:
+        person = db.query(models.Person).filter(models.Person.id == user.person_id).first()
+        if person and person.verification_status:
+            return person.verification_status
+    return "Verified" if user.active else "Deactivated"
+
+def _inactive_account_detail(verification_status: str) -> str:
+    if verification_status == "Pending Verification":
+        return "Your officer account is Pending Verification. An authorized administrator must approve your badge and station assignment before dashboard access is granted."
+    if verification_status == "Rejected":
+        return "Your officer registration request was rejected by an administrator."
+    return "This account has been deactivated by an administrator."
 
 @app.post("/api/auth/login")
 def login_user(req: schemas.UserLoginRequest, request: Request, response: Response, db: Session = Depends(get_db)):
@@ -3590,9 +4058,10 @@ def login_user(req: schemas.UserLoginRequest, request: Request, response: Respon
             detail=f"Account temporarily locked due to repeated failed login attempts. Please try again in {remaining_sec} seconds."
         )
 
-    # 5. Check if account was deactivated by Admin
+    # 5. Check if account is Pending Verification, Rejected, or Deactivated by Admin
     if user.active is False:
-        raise HTTPException(status_code=403, detail="This account has been deactivated by an administrator.")
+        v_status = _get_user_verification_status(db, user)
+        raise HTTPException(status_code=403, detail=_inactive_account_detail(v_status))
 
     # 6. Verify Password
     is_correct, needs_rehash = auth_security.verify_password(req.password, user.password_hash)
@@ -3954,22 +4423,26 @@ def google_auth_callback(req: schemas.GoogleAuthCallbackRequest, response: Respo
         models.OAuthIdentity.provider_subject == google_sub
     ).first()
 
+    created_pending = False
     if linked_identity:
         user = db.query(models.User).filter(models.User.id == linked_identity.user_id).first()
-        if not user or not user.active:
-            raise HTTPException(status_code=403, detail="This account has been deactivated by an administrator.")
+        if not user:
+            raise HTTPException(status_code=403, detail="Linked officer account no longer exists.")
+        if not user.active:
+            raise HTTPException(status_code=403, detail=_inactive_account_detail(_get_user_verification_status(db, user)))
     else:
         # Check if an account already exists with this email address
-        existing_user = db.query(models.User).filter(models.User.email == google_email).first()
+        existing_user = db.query(models.User).filter(func.lower(models.User.email) == google_email).first()
         if existing_user:
-            # Require explicit link or associate if active
             user = existing_user
         else:
-            # Create new Officer account (STRICTLY Officer, never Admin!)
+            # Create new Officer account — strictly Officer role & Pending Verification until Admin approves
             user_id = f"u_g_{uuid.uuid4().hex[:8]}"
-            username_candidate = google_email.split("@")[0].replace(".", "_")[:20]
+            username_candidate = re.sub(r'[^a-z0-9._]', '_', google_email.split("@")[0].lower())[:20] or "officer"
+            if len(username_candidate) < 4:
+                username_candidate = f"{username_candidate}_{uuid.uuid4().hex[:4]}"
             # Ensure unique username
-            if db.query(models.User).filter(models.User.username == username_candidate).first():
+            if db.query(models.User).filter(func.lower(models.User.username) == username_candidate).first():
                 username_candidate = f"{username_candidate}_{uuid.uuid4().hex[:4]}"
 
             now_iso = datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S")
@@ -3981,7 +4454,8 @@ def google_auth_callback(req: schemas.GoogleAuthCallbackRequest, response: Respo
                 national_id=None,
                 roles=["officer"],
                 classification="Other Relevant Person",
-                verification_status="Verified",
+                verification_status="Pending Verification",
+                station="State Police HQ",
                 created_at=now_iso
             )
             db.add(person)
@@ -3998,11 +4472,12 @@ def google_auth_callback(req: schemas.GoogleAuthCallbackRequest, response: Respo
                 station="State Police HQ",
                 station_region="State Police HQ",
                 role="officer",  # STRICT: Public Google signup NEVER creates Admin
-                active=True,
+                active=False,    # Pending Admin verification — do NOT bypass police verification via Google
                 email_verified=True,
                 created_at=now_iso
             )
             db.add(user)
+            created_pending = True
 
         # Create OAuth identity link
         identity_rec = models.OAuthIdentity(
@@ -4015,7 +4490,38 @@ def google_auth_callback(req: schemas.GoogleAuthCallbackRequest, response: Respo
         )
         db.add(identity_rec)
 
-    # 6. Establish Session
+        if not created_pending and not user.active:
+            db.commit()
+            raise HTTPException(status_code=403, detail=_inactive_account_detail(_get_user_verification_status(db, user)))
+
+    now_iso = datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S")
+    if created_pending:
+        audit = models.AuditLog(
+            id=f"log_{uuid.uuid4().hex[:8]}",
+            at=now_iso,
+            action="Google Registration Submitted",
+            detail=f"Google user {user.username} ({google_email}) registered as Officer with status Pending Verification."
+        )
+        db.add(audit)
+        db.commit()
+        return {
+            "status": "pending_verification",
+            "pending_verification": True,
+            "message": "Google identity verified. Your officer account is Pending Verification by an administrator.",
+            "user": {
+                "id": user.id,
+                "username": user.username,
+                "email": user.email,
+                "full_name": user.full_name or user.username,
+                "badge_number": user.badge_number,
+                "station": user.station,
+                "role": user.role or "officer",
+                "active": False,
+                "verification_status": "Pending Verification"
+            }
+        }
+
+    # 6. Establish Session (verified active user only)
     raw_token, token_hash = auth_security.generate_session_token()
     session_exp = auth_security.get_session_expiry(remember_me=False)
     session_rec = models.UserSession(
@@ -4028,7 +4534,6 @@ def google_auth_callback(req: schemas.GoogleAuthCallbackRequest, response: Respo
     db.add(session_rec)
 
     # 7. Audit Log
-    now_iso = datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S")
     audit = models.AuditLog(
         id=f"log_{uuid.uuid4().hex[:8]}",
         at=now_iso,
@@ -4059,7 +4564,8 @@ def google_auth_callback(req: schemas.GoogleAuthCallbackRequest, response: Respo
             "badge_number": user.badge_number,
             "station": user.station,
             "role": user.role or "officer",
-            "active": user.active
+            "active": user.active,
+            "verification_status": _get_user_verification_status(db, user)
         },
         "session_token": raw_token
     }
@@ -4084,6 +4590,7 @@ def get_all_auth_users(admin: models.User = Depends(require_admin), db: Session 
             "role": u.role or "officer",
             "active": u.active,
             "email_verified": u.email_verified,
+            "verification_status": _get_user_verification_status(db, u),
             "created_at": u.created_at
         } for u in users]
     }
@@ -4121,41 +4628,69 @@ def update_user_role(user_id: str, req: schemas.UserRoleUpdateRequest, admin: mo
 
 @app.put("/api/auth/users/{user_id}/status")
 def update_user_status(user_id: str, req: schemas.UserStatusUpdateRequest, admin: models.User = Depends(require_admin), db: Session = Depends(get_db)):
-    """Admin only: Activates or deactivates user accounts."""
+    """Admin only: Approves, rejects, activates, or deactivates officer accounts."""
     user = db.query(models.User).filter(models.User.id == user_id).first()
     if not user:
         raise HTTPException(status_code=404, detail="User not found.")
 
+    prev_vstatus = _get_user_verification_status(db, user)
     user.active = bool(req.active)
-    if not user.active:
-        # Revoke all active sessions
+
+    if user.active:
+        next_vstatus = "Verified"
+        audit_action = "Officer Account Approved" if prev_vstatus == "Pending Verification" else "User Account Reactivated"
+    else:
         db.query(models.UserSession).filter(models.UserSession.user_id == user.id).update({"revoked": True})
+        req_vs = (req.verification_status or "").strip().lower()
+        if req_vs == "rejected" or prev_vstatus == "Pending Verification":
+            next_vstatus = "Rejected"
+            audit_action = "Officer Registration Rejected"
+        else:
+            next_vstatus = "Deactivated"
+            audit_action = "User Account Deactivated"
+
+    if user.person_id:
+        person = db.query(models.Person).filter(models.Person.id == user.person_id).first()
+        if person:
+            person.verification_status = next_vstatus
 
     now_iso = datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S")
     audit = models.AuditLog(
         id=f"log_{uuid.uuid4().hex[:8]}",
         at=now_iso,
-        action="User Status Modified",
-        detail=f"Administrator {admin.username} set status of user {user.username} to {'Active' if user.active else 'Disabled'}."
+        action=audit_action,
+        detail=f"Administrator {admin.username} updated officer {user.username}: active={user.active}, verification_status={next_vstatus}."
     )
     db.add(audit)
     db.commit()
 
     return {
         "status": "success",
-        "message": f"User {user.username} status set to {'Active' if user.active else 'Disabled'}.",
+        "message": f"User {user.username} set to {next_vstatus}.",
         "user_id": user.id,
-        "active": user.active
+        "active": user.active,
+        "verification_status": next_vstatus
     }
 
 @app.get("/api/auth/google/callback")
 def google_auth_callback_get(code: str = Query(...), state: str = Query(...), response: Response = None, db: Session = Depends(get_db)):
     """GET callback handler for Google OAuth redirect flow."""
     from fastapi.responses import RedirectResponse
-    req_obj = schemas.GoogleAuthCallbackRequest(code=code, state=state)
-    result = google_auth_callback(req_obj, response, db)
-    token = result.get("session_token", "")
+    from urllib.parse import quote
     frontend_url = os.getenv("FRONTEND_URL", "http://localhost:3000")
+    try:
+        req_obj = schemas.GoogleAuthCallbackRequest(code=code, state=state)
+        result = google_auth_callback(req_obj, response, db)
+    except HTTPException as exc:
+        return RedirectResponse(url=f"{frontend_url}/login?auth_error={quote(str(exc.detail))}")
+
+    if result.get("pending_verification"):
+        u = result.get("user", {})
+        return RedirectResponse(
+            url=f"{frontend_url}/signup?pending=1&email={quote(u.get('email', ''))}&name={quote(u.get('full_name', ''))}"
+        )
+
+    token = result.get("session_token", "")
     return RedirectResponse(url=f"{frontend_url}/?token={token}")
 
 # ==============================================================================

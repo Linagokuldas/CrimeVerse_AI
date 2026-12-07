@@ -20,6 +20,29 @@ from typing import Optional, Tuple, Dict, Any
 from argon2 import PasswordHasher, Type
 from argon2.exceptions import VerifyMismatchError, InvalidHashError
 
+
+def _load_backend_dotenv():
+    """Loads key=value pairs from backend/.env into os.environ if not already set."""
+    env_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env")
+    if not os.path.exists(env_path):
+        return
+    try:
+        with open(env_path, "r", encoding="utf-8") as f:
+            for raw_line in f:
+                line = raw_line.strip()
+                if not line or line.startswith("#") or "=" not in line:
+                    continue
+                k, v = line.split("=", 1)
+                key = k.strip()
+                val = v.strip().strip('"').strip("'")
+                if key and val and not os.getenv(key):
+                    os.environ[key] = val
+    except Exception:
+        pass
+
+
+_load_backend_dotenv()
+
 # ---------------------------------------------------------------------------
 # Argon2id Hasher Configuration (OWASP Recommended)
 # ---------------------------------------------------------------------------
