@@ -19,13 +19,40 @@ database.ensure_gis_schema()
 
 app = FastAPI(title="Crimeverse AI API", version="0.1.0")
 
+
+def _get_allowed_origins() -> List[str]:
+    origins = [
+        "http://localhost:3000",
+        "http://127.0.0.1:3000",
+        "http://localhost:8000",
+        "http://127.0.0.1:8000",
+    ]
+    for env_key in ("FRONTEND_URL", "BACKEND_URL", "RENDER_EXTERNAL_URL"):
+        val = os.getenv(env_key, "").strip().rstrip("/")
+        if val and val not in origins:
+            origins.append(val)
+    extra = os.getenv("CORS_ORIGINS", "").strip()
+    if extra:
+        for item in extra.split(","):
+            clean = item.strip().rstrip("/")
+            if clean and clean not in origins:
+                origins.append(clean)
+    return origins
+
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=_get_allowed_origins(),
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+@app.get("/api/health")
+def health_check():
+    """Lightweight health check endpoint for Render container probes."""
+    return {"status": "ok"}
 
 def get_db():
     db = database.SessionLocal()
@@ -3485,7 +3512,7 @@ def review_financial_transaction(id: str, req: schemas.TransactionReviewRequest,
 from fastapi.responses import FileResponse
 import hashlib
 
-EVIDENCE_VAULT_DIR = os.path.join(os.path.dirname(__file__), "evidence_vault")
+EVIDENCE_VAULT_DIR = os.getenv("EVIDENCE_VAULT_DIR", "").strip() or os.path.join(os.path.dirname(__file__), "evidence_vault")
 os.makedirs(EVIDENCE_VAULT_DIR, exist_ok=True)
 
 @app.post("/api/evidence/upload")
@@ -3868,6 +3895,27 @@ def require_admin(current_user: models.User = Depends(get_current_user)) -> mode
 # In-memory PKCE state cache for Google OAuth (10 min TTL)
 GOOGLE_OAUTH_STATES: Dict[str, Dict[str, Any]] = {}
 
+
+def _is_secure_cookie(request: Optional[Request] = None) -> bool:
+    """Use Secure cookies when served over HTTPS (directly or behind Render proxy)."""
+    if request is not None:
+        forwarded_proto = request.headers.get("x-forwarded-proto", "").split(",")[0].strip().lower()
+        if forwarded_proto == "https" or getattr(request.url, "scheme", "") == "https":
+            return True
+    cfg = auth_security.get_google_config()
+    return cfg["frontend_url"].startswith("https://") or cfg["backend_url"].startswith("https://")
+
+
+def _session_cookie_kwargs(request: Optional[Request], max_age: int) -> Dict[str, Any]:
+    return {
+        "key": "crimeverse_session",
+        "max_age": max_age,
+        "httponly": True,
+        "samesite": "lax",
+        "secure": _is_secure_cookie(request),
+        "path": "/",
+    }
+
 @app.post("/api/auth/password-strength")
 def check_password_strength(req: schemas.PasswordStrengthCheckRequest):
     """Live password strength and policy verification endpoint."""
@@ -4124,12 +4172,8 @@ def login_user(req: schemas.UserLoginRequest, request: Request, response: Respon
     # 11. Set HttpOnly Cookie
     cookie_max_age = 30 * 86400 if remember_me else 86400
     response.set_cookie(
-        key="crimeverse_session",
         value=raw_token,
-        max_age=cookie_max_age,
-        httponly=True,
-        samesite="lax",
-        secure=False
+        **_session_cookie_kwargs(request, cookie_max_age),
     )
 
     return {
@@ -4159,7 +4203,13 @@ def logout_user(request: Request, response: Response, db: Session = Depends(get_
             session_rec.revoked = True
             db.commit()
 
-    response.delete_cookie("crimeverse_session")
+    response.delete_cookie(
+        "crimeverse_session",
+        path="/",
+        httponly=True,
+        samesite="lax",
+        secure=_is_secure_cookie(request),
+    )
     return {"status": "success", "message": "Logged out successfully."}
 
 @app.get("/api/auth/me")
@@ -4330,20 +4380,20 @@ def get_google_auth_url(redirect_uri: Optional[str] = None):
             "state": state
         }
 
+    from urllib.parse import urlencode
     target_redirect = redirect_uri or cfg["redirect_uri"]
-    scope = "openid email profile"
-    auth_url = (
-        f"https://accounts.google.com/o/oauth2/v2/auth?"
-        f"client_id={cfg['client_id']}&"
-        f"response_type=code&"
-        f"scope={scope}&"
-        f"redirect_uri={target_redirect}&"
-        f"state={state}&"
-        f"code_challenge={code_challenge}&"
-        f"code_challenge_method=S256&"
-        f"access_type=offline&"
-        f"prompt=select_account"
-    )
+    auth_params = urlencode({
+        "client_id": cfg["client_id"],
+        "response_type": "code",
+        "scope": "openid email profile",
+        "redirect_uri": target_redirect,
+        "state": state,
+        "code_challenge": code_challenge,
+        "code_challenge_method": "S256",
+        "access_type": "offline",
+        "prompt": "select_account",
+    })
+    auth_url = f"https://accounts.google.com/o/oauth2/v2/auth?{auth_params}"
 
     return {
         "status": "configured",
@@ -4352,7 +4402,7 @@ def get_google_auth_url(redirect_uri: Optional[str] = None):
     }
 
 @app.post("/api/auth/google/callback")
-def google_auth_callback(req: schemas.GoogleAuthCallbackRequest, response: Response, db: Session = Depends(get_db)):
+def google_auth_callback(req: schemas.GoogleAuthCallbackRequest, response: Response, request: Request, db: Session = Depends(get_db)):
     """
     Backend callback handling Google OAuth identity verification:
     - Validates state and PKCE verifier
@@ -4545,12 +4595,8 @@ def google_auth_callback(req: schemas.GoogleAuthCallbackRequest, response: Respo
 
     # Set cookie
     response.set_cookie(
-        key="crimeverse_session",
         value=raw_token,
-        max_age=86400,
-        httponly=True,
-        samesite="lax",
-        secure=False
+        **_session_cookie_kwargs(request, 86400),
     )
 
     return {
@@ -4673,14 +4719,15 @@ def update_user_status(user_id: str, req: schemas.UserStatusUpdateRequest, admin
     }
 
 @app.get("/api/auth/google/callback")
-def google_auth_callback_get(code: str = Query(...), state: str = Query(...), response: Response = None, db: Session = Depends(get_db)):
-    """GET callback handler for Google OAuth redirect flow."""
+def google_auth_callback_get(request: Request, code: str = Query(...), state: str = Query(...), db: Session = Depends(get_db)):
+    """GET callback handler for Google OAuth redirect flow using HttpOnly cookie (no URL token exposure)."""
     from fastapi.responses import RedirectResponse
     from urllib.parse import quote
-    frontend_url = os.getenv("FRONTEND_URL", "http://localhost:3000")
+    frontend_url = auth_security.get_google_config()["frontend_url"].rstrip("/")
+    temp_response = Response()
     try:
         req_obj = schemas.GoogleAuthCallbackRequest(code=code, state=state)
-        result = google_auth_callback(req_obj, response, db)
+        result = google_auth_callback(req_obj, temp_response, request, db)
     except HTTPException as exc:
         return RedirectResponse(url=f"{frontend_url}/login?auth_error={quote(str(exc.detail))}")
 
@@ -4691,7 +4738,13 @@ def google_auth_callback_get(code: str = Query(...), state: str = Query(...), re
         )
 
     token = result.get("session_token", "")
-    return RedirectResponse(url=f"{frontend_url}/?token={token}")
+    redirect_resp = RedirectResponse(url=f"{frontend_url}/", status_code=302)
+    if token:
+        redirect_resp.set_cookie(
+            value=token,
+            **_session_cookie_kwargs(request, 86400),
+        )
+    return redirect_resp
 
 # ==============================================================================
 # SPA STATIC ASSETS & FALLBACK ROUTES (/login, /signup, etc.)
@@ -4720,10 +4773,10 @@ if os.path.exists(FRONTEND_DIST):
     @app.get("/{full_path:path}")
     async def serve_spa_catchall(full_path: str):
         """Catch-all for SPA client-side routes (excluding /api routes)."""
-        if full_path.startswith("api/") or full_path.startswith("docs") or full_path.startswith("openapi.json"):
+        if full_path == "api" or full_path.startswith("api/") or full_path.startswith("docs") or full_path.startswith("openapi.json"):
             raise HTTPException(status_code=404, detail="Resource not found")
-        static_file = os.path.join(FRONTEND_DIST, full_path)
-        if os.path.isfile(static_file):
+        static_file = os.path.abspath(os.path.join(FRONTEND_DIST, full_path))
+        if os.path.commonpath([FRONTEND_DIST, static_file]) == FRONTEND_DIST and os.path.isfile(static_file):
             return FileResponse(static_file)
         index_file = os.path.join(FRONTEND_DIST, "index.html")
         if os.path.exists(index_file):

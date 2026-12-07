@@ -246,16 +246,28 @@ def reset_failed_attempts(user):
     user.last_login_at = datetime.now(timezone.utc)
 
 # ---------------------------------------------------------------------------
-# Google OAuth 2.0 / OpenID Connect Helpers
+# Google OAuth 2.0 / OpenID Connect & Production Environment Helpers
 # ---------------------------------------------------------------------------
+_EPHEMERAL_SECRET_KEY = secrets.token_urlsafe(32)
+
+
+def get_secret_key() -> str:
+    """Returns configured SECRET_KEY or an ephemeral per-process fallback in dev."""
+    return os.getenv("SECRET_KEY", "").strip() or _EPHEMERAL_SECRET_KEY
+
+
 def get_google_config() -> Dict[str, str]:
-    """Retrieves Google OAuth environment settings."""
+    """Retrieves Google OAuth and deployment URL settings from environment variables."""
+    render_url = os.getenv("RENDER_EXTERNAL_URL", "").strip().rstrip("/")
+    frontend_url = (os.getenv("FRONTEND_URL", "").strip() or render_url or "http://localhost:3000").rstrip("/")
+    backend_url = (os.getenv("BACKEND_URL", "").strip() or render_url or "http://127.0.0.1:8000").rstrip("/")
+    redirect_uri = os.getenv("GOOGLE_REDIRECT_URI", "").strip() or f"{backend_url}/api/auth/google/callback"
     return {
         "client_id": os.getenv("GOOGLE_CLIENT_ID", "").strip(),
         "client_secret": os.getenv("GOOGLE_CLIENT_SECRET", "").strip(),
-        "redirect_uri": os.getenv("GOOGLE_REDIRECT_URI", "http://127.0.0.1:8000/api/auth/google/callback").strip(),
-        "frontend_url": os.getenv("FRONTEND_URL", "http://localhost:3000").strip(),
-        "backend_url": os.getenv("BACKEND_URL", "http://127.0.0.1:8000").strip(),
+        "redirect_uri": redirect_uri,
+        "frontend_url": frontend_url,
+        "backend_url": backend_url,
     }
 
 def is_google_configured() -> bool:

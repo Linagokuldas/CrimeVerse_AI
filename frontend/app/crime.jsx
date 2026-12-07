@@ -21,6 +21,8 @@ import axios from "axios";
 import AuthScreen from "./auth/AuthScreen";
 import GISCrimeMapModule from "./gis/GISCrimeMapModule";
 
+axios.defaults.withCredentials = true;
+
 const API_BASE = "/api";
 // ---------------------------------------------------------------------------
 // TOKENS
@@ -7815,54 +7817,46 @@ export default function App() {
     };
     const [explicitAuth, setExplicitAuth] = useState(isAuthPath);
 
-    // Revalidate and persist session across reloads + handle OAuth redirect tokens
+    // Revalidate and persist session across reloads via HttpOnly cookie or bearer token
     useEffect(() => {
-        const urlParams = new URLSearchParams(window.location.search);
-        const oauthToken = urlParams.get("token") || urlParams.get("google_token");
-        if (oauthToken) {
-            localStorage.setItem("crimeverse_token", oauthToken);
-            if (typeof window !== "undefined") {
-                window.history.replaceState(null, "", "/");
-            }
-            setExplicitAuth(false);
-        }
-
-        const token = oauthToken || localStorage.getItem("crimeverse_token");
-        if (token) {
-            fetch("/api/auth/session", {
-                headers: { "Authorization": `Bearer ${token}` }
-            })
-            .then(res => res.ok ? res.json() : null)
-            .then(data => {
-                if (data && data.user) {
-                    setSession({
-                        user_id: data.user.id,
-                        person_id: data.user.id,
-                        full_name: data.user.full_name || data.user.username,
-                        badge_number: data.user.badge_number || "",
-                        station: data.user.station || "State Police HQ",
-                        username: data.user.username,
-                        role: data.user.role || ROLES.OFFICER,
-                        email: data.user.email
-                    });
-                } else {
-                    localStorage.removeItem("crimeverse_token");
+        const token = localStorage.getItem("crimeverse_token");
+        const headers = token ? { "Authorization": `Bearer ${token}` } : {};
+        fetch("/api/auth/session", {
+            credentials: "include",
+            headers
+        })
+        .then(res => res.ok ? res.json() : null)
+        .then(data => {
+            if (data && data.user) {
+                setSession({
+                    user_id: data.user.id,
+                    person_id: data.user.id,
+                    full_name: data.user.full_name || data.user.username,
+                    badge_number: data.user.badge_number || "",
+                    station: data.user.station || "State Police HQ",
+                    username: data.user.username,
+                    role: data.user.role || ROLES.OFFICER,
+                    email: data.user.email
+                });
+                if (typeof window !== "undefined" && window.location.pathname === "/") {
+                    setExplicitAuth(false);
                 }
-            })
-            .catch(() => {});
-        }
+            } else if (token) {
+                localStorage.removeItem("crimeverse_token");
+            }
+        })
+        .catch(() => {});
     }, []);
 
     const handleLogout = async () => {
         const token = localStorage.getItem("crimeverse_token");
-        if (token) {
-            try {
-                await fetch("/api/auth/logout", {
-                    method: "POST",
-                    headers: { "Authorization": `Bearer ${token}` }
-                });
-            } catch (e) {}
-        }
+        try {
+            await fetch("/api/auth/logout", {
+                method: "POST",
+                credentials: "include",
+                headers: token ? { "Authorization": `Bearer ${token}` } : {}
+            });
+        } catch (e) {}
         localStorage.removeItem("crimeverse_token");
         setSession(null);
         setExplicitAuth(true);
