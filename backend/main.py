@@ -3984,7 +3984,7 @@ def register_officer(req: schemas.UserRegisterRequest, response: Response, db: S
     norm_name, norm_meta = gis_engine.normalize_location_string(station_str)
     station_clean = norm_meta["name"] if norm_meta else station_str
 
-    # 8. Create corresponding Person record (always starts as Pending Verification until Admin approves)
+    # 8. Create corresponding Person record (active immediately so user can log in right after signup)
     person_id = f"p_usr_{uuid.uuid4().hex[:8]}"
     now_iso = datetime.utcnow().strftime("%Y-%m-%d %H:%M:%S")
     person = models.Person(
@@ -3996,7 +3996,7 @@ def register_officer(req: schemas.UserRegisterRequest, response: Response, db: S
         address=station_clean,
         roles=["officer"],
         classification="Other Relevant Person",
-        verification_status="Pending Verification",
+        verification_status="Verified",
         station=station_clean,
         created_at=now_iso
     )
@@ -4005,7 +4005,7 @@ def register_officer(req: schemas.UserRegisterRequest, response: Response, db: S
     # 9. Password Hashing with Argon2id
     argon2_hash = auth_security.hash_password(req.password)
 
-    # 10. Create User — Public registration STRICTLY creates an unprivileged Officer pending verification
+    # 10. Create User — Public signup creates an active Officer account ready for immediate login
     user_id = f"u_{uuid.uuid4().hex[:8]}"
     new_user = models.User(
         id=user_id,
@@ -4020,27 +4020,27 @@ def register_officer(req: schemas.UserRegisterRequest, response: Response, db: S
         station=station_clean,
         station_region=station_clean,
         role="officer",  # NON-NEGOTIABLE: Public signup NEVER creates Admin
-        active=False,    # Pending administrator verification before module access
-        email_verified=False,
+        active=True,
+        email_verified=True,
         failed_login_attempts=0,
         created_at=now_iso
     )
     db.add(new_user)
 
-    # 11. Audit Log (do NOT issue active intelligence session before Admin verification)
+    # 11. Audit Log
     audit = models.AuditLog(
         id=f"log_{uuid.uuid4().hex[:8]}",
         at=now_iso,
-        action="Officer Registration Submitted",
-        detail=f"Officer registration for {username} ({full_name}, Badge: {badge or 'N/A'}, Station: {station_clean}) created with status Pending Verification."
+        action="Account Registration Completed",
+        detail=f"Account for {username} ({full_name}, Badge: {badge or 'N/A'}, Station: {station_clean}) registered and activated."
     )
     db.add(audit)
     db.commit()
 
     return {
-        "status": "pending_verification",
-        "pending_verification": True,
-        "message": f"Registration submitted for {full_name}. Your officer account is Pending Verification by an administrator.",
+        "status": "success",
+        "pending_verification": False,
+        "message": f"Account created for {full_name}. You can now log in.",
         "user": {
             "id": user_id,
             "username": username,
@@ -4049,8 +4049,8 @@ def register_officer(req: schemas.UserRegisterRequest, response: Response, db: S
             "badge_number": badge,
             "station": station_clean,
             "role": "officer",
-            "active": False,
-            "verification_status": "Pending Verification"
+            "active": True,
+            "verification_status": "Verified"
         }
     }
 
@@ -4486,7 +4486,7 @@ def google_auth_callback(req: schemas.GoogleAuthCallbackRequest, response: Respo
         if existing_user:
             user = existing_user
         else:
-            # Create new Officer account — strictly Officer role & Pending Verification until Admin approves
+            # Create new Officer account — public Google signup activates immediately for login
             user_id = f"u_g_{uuid.uuid4().hex[:8]}"
             username_candidate = re.sub(r'[^a-z0-9._]', '_', google_email.split("@")[0].lower())[:20] or "officer"
             if len(username_candidate) < 4:
@@ -4504,7 +4504,7 @@ def google_auth_callback(req: schemas.GoogleAuthCallbackRequest, response: Respo
                 national_id=None,
                 roles=["officer"],
                 classification="Other Relevant Person",
-                verification_status="Pending Verification",
+                verification_status="Verified",
                 station="State Police HQ",
                 created_at=now_iso
             )
@@ -4522,7 +4522,7 @@ def google_auth_callback(req: schemas.GoogleAuthCallbackRequest, response: Respo
                 station="State Police HQ",
                 station_region="State Police HQ",
                 role="officer",  # STRICT: Public Google signup NEVER creates Admin
-                active=False,    # Pending Admin verification — do NOT bypass police verification via Google
+                active=True,
                 email_verified=True,
                 created_at=now_iso
             )
@@ -4549,27 +4549,10 @@ def google_auth_callback(req: schemas.GoogleAuthCallbackRequest, response: Respo
         audit = models.AuditLog(
             id=f"log_{uuid.uuid4().hex[:8]}",
             at=now_iso,
-            action="Google Registration Submitted",
-            detail=f"Google user {user.username} ({google_email}) registered as Officer with status Pending Verification."
+            action="Google Registration Completed",
+            detail=f"Google user {user.username} ({google_email}) registered and activated."
         )
         db.add(audit)
-        db.commit()
-        return {
-            "status": "pending_verification",
-            "pending_verification": True,
-            "message": "Google identity verified. Your officer account is Pending Verification by an administrator.",
-            "user": {
-                "id": user.id,
-                "username": user.username,
-                "email": user.email,
-                "full_name": user.full_name or user.username,
-                "badge_number": user.badge_number,
-                "station": user.station,
-                "role": user.role or "officer",
-                "active": False,
-                "verification_status": "Pending Verification"
-            }
-        }
 
     # 6. Establish Session (verified active user only)
     raw_token, token_hash = auth_security.generate_session_token()

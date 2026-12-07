@@ -143,7 +143,11 @@ export default function SignupPage({
                 return;
             }
 
-            toast && toast("Officer registration submitted — Pending Verification.");
+            const isPending = Boolean(payload.pending_verification);
+            toast && toast(isPending
+                ? "Account registration submitted — Pending Verification."
+                : "Account created successfully. You can now log in."
+            );
             setPendingAccount({
                 full_name: payload.user?.full_name || fullName.trim(),
                 badge_number: payload.user?.badge_number || badgeNumber.trim(),
@@ -151,7 +155,8 @@ export default function SignupPage({
                 station: payload.user?.station || station.trim(),
                 username: payload.user?.username || username.trim().toLowerCase(),
                 role: payload.user?.role || "officer",
-                verification_status: payload.user?.verification_status || "Pending Verification",
+                verification_status: payload.user?.verification_status || (isPending ? "Pending Verification" : "Active"),
+                pending_verification: isPending,
             });
         } catch {
             setFormError("Unable to reach authentication server. Please verify backend connectivity.");
@@ -168,35 +173,50 @@ export default function SignupPage({
                 : { text: "Passwords do not match", className: "text-rose-600" }
             : null;
 
-    // Account Pending Verification Confirmation Screen (after signup)
+    // Registration Confirmation Screen (after signup)
     if (pendingAccount) {
+        const isPending = Boolean(pendingAccount.pending_verification);
         return (
             <div className="flex flex-col flex-1 max-w-md mx-auto w-full justify-center py-4 text-center">
-                <div className="w-14 h-14 rounded-2xl bg-amber-50 border border-amber-200 flex items-center justify-center text-amber-600 mx-auto mb-4 shadow-xs">
-                    <Clock size={28} aria-hidden="true" />
+                <div className={`w-14 h-14 rounded-2xl border flex items-center justify-center mx-auto mb-4 shadow-xs ${
+                    isPending
+                        ? "bg-amber-50 border-amber-200 text-amber-600"
+                        : "bg-emerald-50 border-emerald-200 text-emerald-600"
+                }`}>
+                    {isPending ? <Clock size={28} aria-hidden="true" /> : <CheckCircle2 size={28} aria-hidden="true" />}
                 </div>
-                <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-amber-100 text-amber-800 text-[11px] font-bold mx-auto mb-2.5">
+                <div className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[11px] font-bold mx-auto mb-2.5 ${
+                    isPending ? "bg-amber-100 text-amber-800" : "bg-emerald-100 text-emerald-800"
+                }`}>
                     <ShieldCheck size={13} aria-hidden="true" />
                     <span>{pendingAccount.verification_status}</span>
                 </div>
                 <h2 className="text-2xl font-extrabold text-slate-900 tracking-tight">
-                    Verification Pending
+                    {isPending ? "Verification Pending" : "Account Created"}
                 </h2>
                 <p className="text-[13px] text-slate-600 mt-1.5 mb-5 leading-relaxed">
-                    Your officer registration request has been recorded securely. An authorized State Police Administrator must verify your badge and jurisdiction before module access is enabled.
+                    {isPending
+                        ? "Your officer registration request has been recorded securely. An authorized State Police Administrator must verify your badge and jurisdiction before module access is enabled."
+                        : "Your account has been created and activated. Click below to sign in to CrimeVerse AI with your credentials."}
                 </p>
 
                 <div className="bg-slate-50 border border-slate-200 rounded-2xl p-4 text-left text-xs space-y-2 mb-5">
                     <div className="flex justify-between gap-2">
-                        <span className="text-slate-500 font-medium">Officer Name</span>
+                        <span className="text-slate-500 font-medium">Full Name</span>
                         <span className="text-slate-900 font-semibold">{pendingAccount.full_name}</span>
                     </div>
+                    {pendingAccount.username && (
+                        <div className="flex justify-between gap-2">
+                            <span className="text-slate-500 font-medium">Username</span>
+                            <span className="text-slate-900 font-semibold">{pendingAccount.username}</span>
+                        </div>
+                    )}
                     <div className="flex justify-between gap-2">
                         <span className="text-slate-500 font-medium">Badge Number</span>
                         <span className="text-slate-900 font-semibold">{pendingAccount.badge_number}</span>
                     </div>
                     <div className="flex justify-between gap-2">
-                        <span className="text-slate-500 font-medium">Official Email</span>
+                        <span className="text-slate-500 font-medium">Email</span>
                         <span className="text-slate-900 font-semibold truncate">{pendingAccount.email}</span>
                     </div>
                     <div className="flex justify-between gap-2">
@@ -215,7 +235,7 @@ export default function SignupPage({
                     className="w-full py-3 px-4 rounded-xl font-bold text-sm text-white shadow-md transition-all flex items-center justify-center gap-2 cursor-pointer bg-gradient-to-r from-[#0A58CA] via-[#0D6EFD] to-[#0052CC] hover:from-[#094DB3] hover:to-[#0043A8]"
                 >
                     <CheckCircle2 size={17} aria-hidden="true" />
-                    <span>Return to Login</span>
+                    <span>{isPending ? "Return to Login" : "Proceed to Login"}</span>
                 </button>
             </div>
         );
